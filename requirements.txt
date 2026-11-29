@@ -9,7 +9,7 @@
 
 fastapi==0.165.0
 feedparser==6.0.14
-httpx==0.28.1
+httpx==0.29.0
 metatrader5==5.0.6231 ; sys_platform == 'win32'
 mypy==2.4.1
 networkx==3.6.1 ; python_full_version < '3.12'
@@ -36,9 +36,9 @@ rich==15.0.0
 ruff==0.17.4
 structlog==26.1.0
 torch==2.15.0
-typer==0.29.2
-types-pyyaml==6.0.12.20261113
+typer==0.29.3
+types-pyyaml==6.0.12.20261122
 types-requests==2.33.0.20261030
-types-setuptools==84.2.0.20261104
+types-setuptools==84.2.0.20261122
 tzdata==2026.6
-uvicorn==0.54.0
+uvicorn==0.55.0
