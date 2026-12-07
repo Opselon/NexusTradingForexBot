@@ -23,6 +23,10 @@ on:
         description: "Planner base SHA for a targeted dispatch run (default: auto from the event). Set it to run the planner against an explicit base — e.g. a leaf-change timing proof on a scratch branch, where the event carries no base."
         type: string
         default: ""
+      coverage:
+        description: "Measure line coverage on this dispatch run (default: off — the full suite with --cov does not fit the 2.5 GB runner cap: run 47917884990 OOM-killed a pytest worker and tripped timing tests under the tracer; see ci.yml COV_FLAGS comment)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -734,6 +738,7 @@ jobs:
           NATIVE_BINARY: ${{ steps.native.outputs.binary }}
           PLAN_EVENT_NAME: ${{ github.event_name }}
           PLAN_INPUT_FULL: ${{ inputs.full }}
+          PLAN_INPUT_COVERAGE: ${{ inputs.coverage }}
           PLAN_BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
           PLAN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -758,16 +763,21 @@ jobs:
 
           if [ "$PLAN_EVENT_NAME" = "schedule" ] || [ "$PLAN_INPUT_FULL" = "true" ]; then MODE=full; fi
           # TEMPORARY (2026-11-10, user-approved): coverage is MANUAL-ONLY
-          # — it runs only on a manual full dispatch (inputs.full=true).
-          # No coverage on PR/push runs (MODE=targeted) and NOT on the
-          # schedule either: the tracer inflates pytest past the cap on
+          # — it runs only when a dispatch explicitly opts in
+          # (inputs.coverage=true). No coverage on PR/push runs
+          # (MODE=targeted), NOT on the schedule, and NOT on a plain full
+          # dispatch either: the tracer inflates pytest past the cap on
           # the shared tier-1 box (expanded suite ~11m with coverage; the
-          # OS lane without --cov passed on the same box). The coverage
-          # gates below record N/A instead of failing when coverage.xml
-          # is absent. Re-enable when the tier-1 suite fits the cap with
-          # coverage.
+          # OS lane without --cov passed on the same box). PROVEN on the
+          # isolated 2.5 GB runners 2026-12-07 (run 47917884990, full
+          # dispatch WITH coverage): pytest ~2.7x slower, two timing
+          # tests tripped (shadow70 inference timeout, temporal 3.09s vs
+          # 2.0s), and a pytest worker was OOM-killed at 80% of shard 3.
+          # The coverage gates below record N/A instead of failing when
+          # coverage.xml is absent. Re-enable when the tier-1 suite fits
+          # the cap with coverage.
           COV_FLAGS=""
-          if [ "$PLAN_INPUT_FULL" = "true" ]; then COV_FLAGS="--cov=src --cov-report=xml:$CI_RESULTS_DIR/pytest/coverage.xml"; fi
+          if [ "$PLAN_INPUT_COVERAGE" = "true" ]; then COV_FLAGS="--cov=src --cov-report=xml:$CI_RESULTS_DIR/pytest/coverage.xml"; fi
           # No HTML coverage report on this lane: it costs a full
           # render pass over 784 files and nobody reads htmlcov in CI.
           # Coverage (COV_FLAGS) is TEMPORARILY manual-only (2026-11-10):
