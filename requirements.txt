@@ -7,7 +7,7 @@
 # Drift is enforced by scripts/ci/check_dependency_drift.py (CI + local).
 # =============================================================================
 
-fastapi==0.162.5
+fastapi==0.165.0
 feedparser==6.0.14
 httpx==0.29.0
 metatrader5==5.0.6231 ; sys_platform == 'win32'
@@ -33,7 +33,7 @@ pytest-xdist==3.8.0
 pytest==9.2.0
 pyyaml==6.0.4
 rich==15.0.0
-ruff==0.17.4
+ruff==0.17.6
 structlog==26.1.0
 torch==2.15.0
 typer==0.29.3
