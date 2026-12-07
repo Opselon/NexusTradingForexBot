@@ -137,8 +137,12 @@ def test_self_hosted_pytest_runs_four_workers() -> None:
         assert skew, f"{leg} must have a SKEW step using --xdist"
         leg_run = _run(skew[0])
         if expect_four:
-            assert "XDIST=4" in leg_run and "cpu_count" not in leg_run, (
-                f"{leg} (Dubai) must run pytest with four workers"
+            # 2026-12-07 (Codex review on #760): the hardcoded FOUR was
+            # written for Dubai (4 cores, now gone). The self-hosted leg
+            # caps at min(cores, 4) like ci.yml quality-tests, so the
+            # 2-core Germany host runs -n 2 instead of thrashing.
+            assert "XDIST=4" in leg_run and '[ "$XDIST" -gt 4 ]' in leg_run, (
+                f"{leg} must cap self-hosted workers at FOUR (min(cores, 4))"
             )
         else:
             assert "cpu_count" in leg_run, f"{leg} (hosted) must keep the core-sized worker count"
