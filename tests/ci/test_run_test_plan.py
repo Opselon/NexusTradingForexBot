@@ -508,3 +508,141 @@ def test_run_test_plan_end_to_end_metadata(tmp_path, engine_binary, capsys, monk
     assert manifest["metadata_schema"] == "nse-ast-meta-v1"
     assert manifest["metadata_files"] > 0
     assert (out_dir / "ast-metadata.json").is_file()
+
+
+# ----------------------------------------------------------------------
+# Sharding (horizontal scaling, 2026-12-07): the quality-tests matrix
+# runs one leg per nexus-2core runner; every leg plans the SAME
+# selection and executes only its own disjoint stride of it.
+# ----------------------------------------------------------------------
+def test_shard_slice_partitions_disjointly_and_covers_all() -> None:
+    """Stride partition: union of shards == input, shards never overlap."""
+    items = [f"tests/unit/test_{c}.py" for c in "abcdefg"]
+    shards = [rtp.shard_slice(items, i, 3) for i in (1, 2, 3)]
+    assert sorted(f for s in shards for f in s) == sorted(items)
+    assert len({f for s in shards for f in s}) == len(items)
+    # Stride spreads neighbours across shards (no directory clustering).
+    assert shards[0] == ["tests/unit/test_a.py", "tests/unit/test_d.py", "tests/unit/test_g.py"]
+    assert shards[1] == ["tests/unit/test_b.py", "tests/unit/test_e.py"]
+    assert shards[2] == ["tests/unit/test_c.py", "tests/unit/test_f.py"]
+    assert rtp.shard_slice(items, 1, 1) == sorted(items)
+
+
+def test_shard_slice_rejects_bad_args() -> None:
+    """Bad shard args fail fast instead of running the wrong slice."""
+    with pytest.raises(ValueError):
+        rtp.shard_slice(["a"], 1, 0)
+    with pytest.raises(ValueError):
+        rtp.shard_slice(["a"], 0, 2)
+    with pytest.raises(ValueError):
+        rtp.shard_slice(["a"], 3, 2)
+
+
+def _sharded_repo(tmp_path: Path) -> tuple[Path, str, str]:
+    """Scratch repo where one leaf change selects three files: two test
+    files plus the conftest that imports the changed leaf."""
+    repo = _scratch_repo(
+        tmp_path,
+        {
+            "src/nexus_scalp/__init__.py": "",
+            "src/nexus_scalp/leaf.py": "def value():\n    return True\n",
+            "tests/unit/conftest.py": (
+                "import pytest\nfrom nexus_scalp.leaf import value\n\n\n"
+                "@pytest.fixture\ndef leaf_fx():\n    return value()\n"
+            ),
+            "tests/unit/test_via_fixture.py": (
+                "def test_via_fixture(leaf_fx):\n    assert leaf_fx\n"
+            ),
+            "tests/unit/test_direct.py": (
+                "from nexus_scalp.leaf import value\n\n\n"
+                "def test_direct():\n    assert value()\n"
+            ),
+            "tests/critical_suite.txt": (
+                "tests/unit/test_via_fixture.py\ntests/unit/test_direct.py\n"
+            ),
+            "tests/fast_suite.txt": "",
+            "pyproject.toml": '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+        },
+    )
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    _write(repo, "src/nexus_scalp/leaf.py", "def value():\n    return True  # one-line change\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "leaf change")
+    return repo, base, _git(repo, "rev-parse", "HEAD")
+
+
+def _run_main(repo: Path, base: str, head: str, engine_binary: str, out_dir: Path,
+              shard_index: int, shard_total: int, monkeypatch) -> int:
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_test_plan.py",
+            "--repo-root", str(repo),
+            "--base", base,
+            "--head", head,
+            "--event", "pull_request",
+            "--mode", "targeted",
+            "--native-binary", engine_binary,
+            "--xdist", "0",
+            "--shard-index", str(shard_index),
+            "--shard-total", str(shard_total),
+            "--out-dir", str(out_dir),
+        ],
+    )
+    return rtp.main()
+
+
+def test_run_test_plan_shards_are_disjoint_and_cover_selection(
+    tmp_path, engine_binary, monkeypatch
+) -> None:
+    """Two legs over a three-file selection: shard 1 runs two files,
+    shard 2 runs one, the union is the full selection, and both legs
+    see the same plan."""
+    repo, base, head = _sharded_repo(tmp_path)
+    manifests = []
+    for shard in (1, 2):
+        out_dir = repo / f"ci-results-shard-{shard}" / "test-plan"
+        assert _run_main(repo, base, head, engine_binary, out_dir, shard, 2, monkeypatch) == 0
+        manifests.append(
+            json.loads((out_dir / "execution-manifest.json").read_text(encoding="utf-8"))
+        )
+    assert manifests[0]["plan_digest"] == manifests[1]["plan_digest"]
+    # The engine selects 3 files: both test files AND the conftest that
+    # imports the changed leaf (conftest counts as a selected file).
+    assert manifests[0]["total_selected_count"] == 3
+    assert manifests[1]["total_selected_count"] == 3
+    assert manifests[0]["selected_count"] == 2
+    assert manifests[1]["selected_count"] == 1
+    union = sorted(manifests[0]["selected_tests"] + manifests[1]["selected_tests"])
+    assert union == [
+        "tests/unit/conftest.py",
+        "tests/unit/test_direct.py",
+        "tests/unit/test_via_fixture.py",
+    ]
+
+
+def test_run_test_plan_empty_shard_passes_without_running_pytest(
+    tmp_path, engine_binary, capsys, monkeypatch
+) -> None:
+    """One-file selection, shard 2 of 2: no re-plan, no bare pytest
+    (which would collect the whole suite) — a passing zero-test shard."""
+    repo, base, head = _sharded_repo(tmp_path)
+    # Three selected files over four shards: stride gives shards 1-3
+    # one file each and shard 4 nothing — shard 4 is the empty case.
+    out_dir = repo / "ci-results-shard-4" / "test-plan"
+    assert _run_main(repo, base, head, engine_binary, out_dir, 4, 4, monkeypatch) == 0
+    out = capsys.readouterr().out
+    assert "C17 SHARD EMPTY" in out
+    manifest = json.loads((out_dir / "execution-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["selected_count"] == 0
+    assert manifest["selected_tests"] == []
+    assert manifest["total_selected_count"] == 3
+    assert manifest["pytest_argv"] == []
+    assert manifest["pytest_exit_code"] == 0
+    # The engine plan itself is unpartitioned — evidence of the full set.
+    plan = json.loads((out_dir / "plan.json").read_text(encoding="utf-8"))
+    assert len(plan["selected_tests"]) == 3

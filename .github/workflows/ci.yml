@@ -508,6 +508,22 @@ jobs:
     name: Quality — Tests & Runtime Certification
     needs: runner-select
     runs-on: ${{ fromJSON(needs.runner-select.outputs.runs_on) }}
+    # HORIZONTAL SHARDING (2026-12-07): this job runs as one matrix leg
+    # per nexus-2core runner in the pool. Every leg plans the SAME
+    # selection (same base/head/event, same plan digest) and then
+    # executes only its own disjoint stride of it
+    # (run_test_plan.py --shard-index/--shard-total), so the suite
+    # splits across hosts with NO overlap and NO duplicate work. The
+    # union of all shards is the full planned selection. RULE: the
+    # shard count equals the number of online nexus-2core runners —
+    # bump this list by one when a runner joins the pool (Germany +
+    # Netherlands = 2 today; Swiss is disk-blocked, see the runbook).
+    # With a single runner online the legs queue sequentially on it
+    # and the result is still correct, just not faster.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     # Speed cap (2026-11-09, hard user requirement): no PR-feedback job
     # runs longer than 10 minutes; target 3-5 min. This cap lands WITH the
     # tier-1 speedup, never alone: on the 2-core tier-2 box the expanded
@@ -790,6 +806,8 @@ jobs:
             --mode "$MODE" \
             --native-binary "${NATIVE_BINARY}" \
             --xdist "$XDIST" \
+            --shard-index ${{ matrix.shard }} \
+            --shard-total ${{ strategy.job-total }} \
             --pytest-extra "--durations=25 $COV_FLAGS --junitxml=$CI_RESULTS_DIR/pytest/junit.xml -q --deselect tests/unit/news/ingest/test_payload_value_gate_benchmark.py::test_gate_cost_is_far_cheaper_than_the_write_it_prevents --deselect tests/integration/test_model_promotion_pipeline_e2e.py::test_promotion_transaction_happy_path_and_benchmark --deselect tests/e2e/test_smoke_chain.py" \
             --out-dir "$CI_RESULTS_DIR/test-plan" \
             --runner-name "${{ runner.name }}" \
@@ -1068,7 +1086,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-results-quality-${{ github.workflow }}-${{ github.run_number }}-${{ github.sha }}
+          name: ci-results-quality-${{ github.workflow }}-${{ github.run_number }}-${{ github.sha }}-shard-${{ matrix.shard }}
           path: ci-results/
           if-no-files-found: error
           retention-days: ${{ env.CI_ARTIFACT_RETENTION_DAYS }}

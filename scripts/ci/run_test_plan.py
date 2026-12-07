@@ -394,6 +394,28 @@ def validate_plan(plan_obj: dict) -> str | None:
     return None
 
 
+def shard_slice(items: list[str], index: int, total: int) -> list[str]:
+    """Deterministic disjoint partition of a list into `total` shards.
+
+    Horizontal scaling (2026-12-07): the quality-tests job runs as a
+    matrix over the nexus-2core runner pool, and every leg plans the
+    SAME selection (same base/head/event, same plan digest) — then each
+    leg executes only its own stride of the sorted selection
+    (items[i::total]). The union of all shards is exactly the planned
+    selection and shards never overlap, so a test file runs at most
+    once per run (single-execution policy, see
+    tests/ci/test_pr_policy_single_execution.py). This is a mechanical
+    execution partition only: the C engine remains the sole planner —
+    Python never selects tests, it only splits what the engine found.
+    """
+    if total < 1:
+        raise ValueError(f"shard-total must be >= 1, got {total}")
+    if index < 1 or index > total:
+        raise ValueError(f"shard-index {index} out of range for shard-total {total}")
+    ordered = sorted(items)
+    return ordered[index - 1 :: total]
+
+
 def c_plan(
     binary: str,
     repo_root: str,
@@ -443,6 +465,18 @@ def main() -> int:
     ap.add_argument(
         "--xdist", type=int, default=0, help="pytest-xdist workers (0 = do not pass -n)"
     )
+    ap.add_argument(
+        "--shard-index",
+        type=int,
+        default=1,
+        help="1-based index of this shard (matrix leg); default 1 = whole selection",
+    )
+    ap.add_argument(
+        "--shard-total",
+        type=int,
+        default=1,
+        help="total number of shards; default 1 = no sharding",
+    )
     ap.add_argument("--pytest-extra", default="")
     ap.add_argument("--out-dir", default="ci-results/test-plan")
     ap.add_argument("--runner-name", default=os.environ.get("RUNNER_NAME", "unknown"))
@@ -454,6 +488,14 @@ def main() -> int:
     os.makedirs(out_dir, exist_ok=True)
     started = time.time()
     full = args.mode == "full"
+
+    # Shard args are validated before any planning: a bad index/total
+    # must fail fast instead of silently running the wrong slice.
+    try:
+        shard_slice([], args.shard_index, args.shard_total)
+    except ValueError as exc:
+        log(f"invalid shard args: {exc}")
+        return 2
 
     # 1. changed files — via C engine change detector
     native_binary = args.native_binary
@@ -596,21 +638,41 @@ def main() -> int:
             f"(fallback: {plan_obj.get('fallback_reason') or 'none'})"
         )
 
-    # 4. execute with REAL pytest
-    pytest_argv = [sys.executable, "-m", "pytest", *selected_ids]
-    if args.xdist > 0:
-        pytest_argv += ["-n", str(args.xdist), "--dist", "loadgroup"]
-    if args.pytest_extra:
-        pytest_argv += args.pytest_extra.split()
-    log(f"pytest: {len(selected_ids)} test files | argv: {' '.join(pytest_argv)}")
-    log("PYTEST SELECTED (first 15): " + ", ".join(selected_ids[:15]))
-    if len(selected_ids) > 15:
-        log(f"PYTEST SELECTED: ... and {len(selected_ids) - 15} more")
+    # 3b. shard partition (horizontal scaling): every matrix leg plans
+    # the same selection, then executes only its own disjoint stride.
+    # The union of all shards is the full selection; an empty shard
+    # must NOT re-plan or run bare pytest (bare pytest would collect
+    # the whole suite and duplicate the other shard's work) — it
+    # records a passing zero-test shard instead.
+    total_selected = len(selected_ids)
+    shard_ids = shard_slice(selected_ids, args.shard_index, args.shard_total)
+    if args.shard_total > 1:
+        log(
+            f"C17 SHARD: {args.shard_index}/{args.shard_total} — "
+            f"{len(shard_ids)} of {total_selected} selected files"
+        )
+    selected_ids = shard_ids
 
-    t0 = time.time()
-    proc = subprocess.run(pytest_argv, cwd=repo_root, check=False)
-    pytest_rc, pytest_seconds = proc.returncode, time.time() - t0
-    log(f"pytest exit: {pytest_rc} after {pytest_seconds:.1f}s")
+    # 4. execute with REAL pytest
+    if not selected_ids:
+        log("C17 SHARD EMPTY: this shard owns 0 files — recording zero-test pass, no pytest run")
+        pytest_argv: list[str] = []
+        pytest_rc, pytest_seconds = 0, 0.0
+    else:
+        pytest_argv = [sys.executable, "-m", "pytest", *selected_ids]
+        if args.xdist > 0:
+            pytest_argv += ["-n", str(args.xdist), "--dist", "loadgroup"]
+        if args.pytest_extra:
+            pytest_argv += args.pytest_extra.split()
+        log(f"pytest: {len(selected_ids)} test files | argv: {' '.join(pytest_argv)}")
+        log("PYTEST SELECTED (first 15): " + ", ".join(selected_ids[:15]))
+        if len(selected_ids) > 15:
+            log(f"PYTEST SELECTED: ... and {len(selected_ids) - 15} more")
+
+        t0 = time.time()
+        proc = subprocess.run(pytest_argv, cwd=repo_root, check=False)
+        pytest_rc, pytest_seconds = proc.returncode, time.time() - t0
+        log(f"pytest exit: {pytest_rc} after {pytest_seconds:.1f}s")
 
     # 5. evidence
     manifest = {
@@ -633,6 +695,9 @@ def main() -> int:
         },
         "selected_tests": selected_ids,
         "selected_count": len(selected_ids),
+        "total_selected_count": total_selected,
+        "shard_index": args.shard_index,
+        "shard_total": args.shard_total,
         "total_test_files": total_tests,
         "changed_file_count": len(changed),
         "pytest_argv": pytest_argv,
@@ -669,7 +734,9 @@ def main() -> int:
                 f"| fallback | {manifest.get('plan_fallback_reason') or 'none — pure change-based selection'} |\n"
             )
             fh.write(
-                f"| selected tests | {len(selected_ids)} of {manifest['total_test_files']} |\n"
+                f"| selected tests | {len(selected_ids)} of {manifest['total_test_files']} "
+                f"(shard {args.shard_index}/{args.shard_total} of "
+                f"{manifest['total_selected_count']} selected) |\n"
             )
             fh.write(f"| changed files | {len(changed)} |\n")
             fh.write(f"| pytest exit | {pytest_rc} |\n")
