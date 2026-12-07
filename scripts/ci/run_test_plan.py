@@ -436,8 +436,15 @@ def c_plan(
     return obj
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def build_parser() -> argparse.ArgumentParser:
+    # allow_abbrev=False is load-bearing, not cosmetic: the CI step passes
+    # --pytest-extra "--durations=25 ..." and argparse's default
+    # abbreviation matching treats that value as an abbreviation of the
+    # --durations-file option, refusing to consume it as --pytest-extra's
+    # value ("error: argument --pytest-extra: expected one argument").
+    # That killed all three shard legs in run 47903710066. With
+    # abbreviations off, option-like values parse as values.
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--base", required=True)
     ap.add_argument("--head", required=True)
@@ -470,7 +477,11 @@ def main() -> int:
     ap.add_argument("--out-dir", default="ci-results/test-plan")
     ap.add_argument("--runner-name", default=os.environ.get("RUNNER_NAME", "unknown"))
     ap.add_argument("--attempt", default="1")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = build_parser().parse_args()
 
     repo_root = os.path.abspath(args.repo_root)
     out_dir = os.path.join(repo_root, args.out_dir)

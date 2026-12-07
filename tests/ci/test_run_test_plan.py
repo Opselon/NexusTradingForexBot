@@ -553,6 +553,54 @@ def test_partition_rejects_bad_args() -> None:
         shard_plan.shard_slice(["a"], 1, 0)
 
 
+def test_cli_parses_pytest_extra_starting_with_durations() -> None:
+    """Regression: --pytest-extra "--durations=25 ..." must parse.
+
+    The CI step passes a --pytest-extra value that starts with
+    --durations=25. With argparse's default abbreviation matching, that
+    value is treated as an abbreviation of the --durations-file option
+    and argparse refuses to consume it ("error: argument --pytest-extra:
+    expected one argument") — which killed all three shard legs in run
+    47903710066 before any test ran. build_parser() disables
+    abbreviations, so the option-like value parses as a value.
+    """
+    argv = [
+        "--repo-root",
+        ".",
+        "--base",
+        "b" * 40,
+        "--head",
+        "c" * 40,
+        "--event",
+        "pull_request",
+        "--mode",
+        "targeted",
+        "--native-binary",
+        "scripts/ci/native/artifacts/nse-ci-engine",
+        "--xdist",
+        "4",
+        "--shard-index",
+        "1",
+        "--shard-total",
+        "3",
+        "--pytest-extra",
+        "--durations=25  --junitxml=ci-results/pytest/junit.xml -q "
+        "--deselect tests/e2e/test_smoke_chain.py",
+        "--out-dir",
+        "ci-results/test-plan",
+        "--runner-name",
+        "nexus-isolated-temp",
+        "--attempt",
+        "1",
+    ]
+    args = rtp.build_parser().parse_args(argv)
+    assert args.shard_index == 1
+    assert args.shard_total == 3
+    assert args.durations_file is None
+    assert args.pytest_extra.startswith("--durations=25")
+    assert "--deselect tests/e2e/test_smoke_chain.py" in args.pytest_extra
+
+
 def test_stride_fallback_still_partitions_disjointly() -> None:
     """The stride fallback (durations file missing) keeps the completeness
     invariant — only the balance is lost, never coverage."""
@@ -583,8 +631,7 @@ def _sharded_repo(tmp_path: Path) -> tuple[Path, str, str]:
                 "def test_via_fixture(leaf_fx):\n    assert leaf_fx\n"
             ),
             "tests/unit/test_direct.py": (
-                "from nexus_scalp.leaf import value\n\n\n"
-                "def test_direct():\n    assert value()\n"
+                "from nexus_scalp.leaf import value\n\n\ndef test_direct():\n    assert value()\n"
             ),
             "tests/critical_suite.txt": (
                 "tests/unit/test_via_fixture.py\ntests/unit/test_direct.py\n"
@@ -603,23 +650,41 @@ def _sharded_repo(tmp_path: Path) -> tuple[Path, str, str]:
     return repo, base, _git(repo, "rev-parse", "HEAD")
 
 
-def _run_main(repo: Path, base: str, head: str, engine_binary: str, out_dir: Path,
-              shard_index: int, shard_total: int, monkeypatch) -> int:
+def _run_main(
+    repo: Path,
+    base: str,
+    head: str,
+    engine_binary: str,
+    out_dir: Path,
+    shard_index: int,
+    shard_total: int,
+    monkeypatch,
+) -> int:
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "run_test_plan.py",
-            "--repo-root", str(repo),
-            "--base", base,
-            "--head", head,
-            "--event", "pull_request",
-            "--mode", "targeted",
-            "--native-binary", engine_binary,
-            "--xdist", "0",
-            "--shard-index", str(shard_index),
-            "--shard-total", str(shard_total),
-            "--out-dir", str(out_dir),
+            "--repo-root",
+            str(repo),
+            "--base",
+            base,
+            "--head",
+            head,
+            "--event",
+            "pull_request",
+            "--mode",
+            "targeted",
+            "--native-binary",
+            engine_binary,
+            "--xdist",
+            "0",
+            "--shard-index",
+            str(shard_index),
+            "--shard-total",
+            str(shard_total),
+            "--out-dir",
+            str(out_dir),
         ],
     )
     return rtp.main()
