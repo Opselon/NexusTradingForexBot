@@ -437,7 +437,7 @@ def test_prune_script_is_age_gated_and_never_fatal() -> None:
     assert "1048576" in text, "warm-venv disk guard floor must be 1 GB (1048576 KB)"
     assert "exit 2" in text, "disk guard must fail early with exit code 2"
     assert "df -k" in text, "disk guard must check free space with df"
-    assert '"${HOME}"' in text or "'${HOME}'" in text or '${HOME}' in text, (
+    assert '"${HOME}"' in text or "'${HOME}'" in text or "${HOME}" in text, (
         "disk guard must measure the filesystem holding $HOME (the venv + cache), not /"
     )
     assert ".cache/uv" not in text, (

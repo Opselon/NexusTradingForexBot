@@ -70,8 +70,7 @@ class _Sandbox:
         self.uv_log.write_text("", encoding="utf-8")
         _write_stub(
             self.stub_bin / "df",
-            "#!/usr/bin/env bash\n"
-            "printf 'Avail\\n%s\\n' \"${FAKE_DF_FREE_KB}\"\n",
+            "#!/usr/bin/env bash\nprintf 'Avail\\n%s\\n' \"${FAKE_DF_FREE_KB}\"\n",
         )
         _write_stub(
             self.stub_bin / "uv",
@@ -124,10 +123,9 @@ class _Sandbox:
         return self.uv_log.read_text(encoding="utf-8")
 
     def cache_markers_survive(self) -> bool:
-        return (
-            (self.uv_cache / "wheel-torch-marker").exists()
-            and (self.uv_cache / "wheel-triton-marker").exists()
-        )
+        return (self.uv_cache / "wheel-torch-marker").exists() and (
+            self.uv_cache / "wheel-triton-marker"
+        ).exists()
 
 
 def test_low_disk_cold_venv_never_wipes_cache_and_fails_early(tmp_path: Path) -> None:
