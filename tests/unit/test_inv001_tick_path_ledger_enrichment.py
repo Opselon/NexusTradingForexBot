@@ -378,7 +378,7 @@ def test_c_non_sqlite_repo_ledger_reads_are_gated(
         import traceback
 
         details = "\n".join(
-            f"OPEN {i}: args={c[0]!r} kwargs={c[1]!r}\n" + "".join(traceback.format_stack(limit=14))  # type: ignore[arg-type]
+            f"OPEN {i}: args={c[0]!r} kwargs={c[1]!r}\n" + "".join(c[2])  # type: ignore[arg-type]
             for i, c in enumerate(calls[:3])
         )
         pytest.fail("non-SQLite ledger reads must not open SQLite connections\n" + details)
