@@ -33,12 +33,12 @@ pytest-xdist==3.8.0
 pytest==9.2.0
 pyyaml==6.0.4
 rich==15.0.0
-ruff==0.17.4
+ruff==0.17.6
 structlog==26.1.0
 torch==2.15.0
 typer==0.29.3
-types-pyyaml==6.0.12.20261122
+types-pyyaml==6.0.12.20261206
 types-requests==2.33.0.20261030
 types-setuptools==84.2.0.20261204
 tzdata==2026.6
-uvicorn==0.55.0
+uvicorn==0.56.0
