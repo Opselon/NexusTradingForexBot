@@ -275,7 +275,12 @@ jobs:
           # this box (Dubai, 4 cores / 8 GB) — the -n 1 serial run on the
           # expanded suite crept at ~1% at a time. The hosted leg keeps
           # the core-sized count.
-          XDIST=4
+          # 2026-12-07 (Codex review on #760): same min(cores, 4) cap as
+          # ci.yml quality-tests — Dubai (the 4-core host this hardcoded
+          # 4 was written for) is gone; the only self-hosted Linux host
+          # now is 2-core Germany, which thrashed at 4 (2026-11-20).
+          XDIST="$(nproc 2>/dev/null || echo 2)"
+          if [ "$XDIST" -gt 4 ]; then XDIST=4; fi
           python scripts/ci/run_test_plan.py \
             --repo-root . \
             --base "$BASE" \
