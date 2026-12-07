@@ -51,6 +51,10 @@ import sys
 import time
 import tomllib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import shard_plan
+
 ENGINE_VERSION = "0.2.0"
 
 
@@ -394,28 +398,6 @@ def validate_plan(plan_obj: dict) -> str | None:
     return None
 
 
-def shard_slice(items: list[str], index: int, total: int) -> list[str]:
-    """Deterministic disjoint partition of a list into `total` shards.
-
-    Horizontal scaling (2026-12-07): the quality-tests job runs as a
-    matrix over the nexus-2core runner pool, and every leg plans the
-    SAME selection (same base/head/event, same plan digest) — then each
-    leg executes only its own stride of the sorted selection
-    (items[i::total]). The union of all shards is exactly the planned
-    selection and shards never overlap, so a test file runs at most
-    once per run (single-execution policy, see
-    tests/ci/test_pr_policy_single_execution.py). This is a mechanical
-    execution partition only: the C engine remains the sole planner —
-    Python never selects tests, it only splits what the engine found.
-    """
-    if total < 1:
-        raise ValueError(f"shard-total must be >= 1, got {total}")
-    if index < 1 or index > total:
-        raise ValueError(f"shard-index {index} out of range for shard-total {total}")
-    ordered = sorted(items)
-    return ordered[index - 1 :: total]
-
-
 def c_plan(
     binary: str,
     repo_root: str,
@@ -477,6 +459,13 @@ def main() -> int:
         default=1,
         help="total number of shards; default 1 = no sharding",
     )
+    ap.add_argument(
+        "--durations-file",
+        default=None,
+        help="per-file durations JSON for duration-balanced sharding "
+        "(default: scripts/ci/test-durations.json under --repo-root; "
+        "a missing/unreadable file falls back to stride with a loud log)",
+    )
     ap.add_argument("--pytest-extra", default="")
     ap.add_argument("--out-dir", default="ci-results/test-plan")
     ap.add_argument("--runner-name", default=os.environ.get("RUNNER_NAME", "unknown"))
@@ -491,8 +480,9 @@ def main() -> int:
 
     # Shard args are validated before any planning: a bad index/total
     # must fail fast instead of silently running the wrong slice.
+    # (shard_slice validates the range without needing durations.)
     try:
-        shard_slice([], args.shard_index, args.shard_total)
+        shard_plan.shard_slice([], args.shard_index, args.shard_total)
     except ValueError as exc:
         log(f"invalid shard args: {exc}")
         return 2
@@ -639,17 +629,56 @@ def main() -> int:
         )
 
     # 3b. shard partition (horizontal scaling): every matrix leg plans
-    # the same selection, then executes only its own disjoint stride.
-    # The union of all shards is the full selection; an empty shard
-    # must NOT re-plan or run bare pytest (bare pytest would collect
-    # the whole suite and duplicate the other shard's work) — it
-    # records a passing zero-test shard instead.
+    # the same selection, then executes only its own disjoint share of
+    # it. Duration-balanced LPT (scripts/ci/shard_plan.py) over the
+    # checked-in durations file: each leg gets ~equal summed duration
+    # instead of the old stride split, where sort order could pile the
+    # slow files onto one leg. This is a mechanical execution partition
+    # only: the C engine remains the sole planner — Python never selects
+    # tests, it only splits what the engine found. The union of all
+    # shards is the full selection; an empty shard must NOT re-plan or
+    # run bare pytest (bare pytest would collect the whole suite and
+    # duplicate the other shards' work) — it records a passing
+    # zero-test shard instead. The partition is re-verified here
+    # (union/disjoint) and again after the run by verify_shards.py, so
+    # a silent omission fails the leg instead of passing quietly.
     total_selected = len(selected_ids)
-    shard_ids = shard_slice(selected_ids, args.shard_index, args.shard_total)
+    durations_path = args.durations_file or shard_plan.default_durations_path(repo_root)
+    durations: dict[str, float] | None = None
+    try:
+        durations = shard_plan.load_durations(durations_path)
+    except (OSError, ValueError) as exc:
+        log(
+            "C17 SHARD FALLBACK: durations file "
+            f"{durations_path} unusable ({exc}) — using STRIDE partition; "
+            "shard balance is NOT duration-balanced, investigate before "
+            "trusting leg timings"
+        )
+    shard_ids, all_shards, used_fallback = shard_plan.partition_shards(
+        selected_ids, args.shard_index, args.shard_total, durations
+    )
+    partition_problems = shard_plan.verify_partition(all_shards, selected_ids)
+    if partition_problems:
+        log("C17 SHARD PARTITION INVALID — failing closed:")
+        for problem in partition_problems:
+            log(f"  - {problem}")
+        return 90
+    shard_mode = "stride-fallback" if used_fallback else "duration-balanced"
+    shard_totals = (
+        shard_plan.shard_totals(all_shards, durations)
+        if durations is not None
+        else [len(s) for s in all_shards]
+    )
+    shard_ideal = sum(shard_totals) / args.shard_total if shard_totals else 0.0
+    shard_imbalance = (
+        (max(shard_totals) - shard_ideal) / shard_ideal * 100.0 if shard_ideal > 0 else 0.0
+    )
     if args.shard_total > 1:
         log(
-            f"C17 SHARD: {args.shard_index}/{args.shard_total} — "
-            f"{len(shard_ids)} of {total_selected} selected files"
+            f"C17 SHARD: {args.shard_index}/{args.shard_total} ({shard_mode}) — "
+            f"{len(shard_ids)} of {total_selected} selected files, "
+            f"{shard_totals[args.shard_index - 1]:.1f}s of {sum(shard_totals):.1f}s "
+            f"total weight (ideal {shard_ideal:.1f}s, max imbalance {shard_imbalance:.1f}%)"
         )
     selected_ids = shard_ids
 
@@ -698,6 +727,12 @@ def main() -> int:
         "total_selected_count": total_selected,
         "shard_index": args.shard_index,
         "shard_total": args.shard_total,
+        "shard_mode": shard_mode,
+        "shard_durations_file": durations_path,
+        "shard_durations_used": durations is not None,
+        "shard_seconds": shard_totals[args.shard_index - 1],
+        "shard_total_seconds": round(sum(shard_totals), 3),
+        "shard_imbalance_pct": round(shard_imbalance, 2),
         "total_test_files": total_tests,
         "changed_file_count": len(changed),
         "pytest_argv": pytest_argv,

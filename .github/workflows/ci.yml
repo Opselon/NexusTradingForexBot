@@ -509,21 +509,24 @@ jobs:
     needs: runner-select
     runs-on: ${{ fromJSON(needs.runner-select.outputs.runs_on) }}
     # HORIZONTAL SHARDING (2026-12-07): this job runs as one matrix leg
-    # per nexus-2core runner in the pool. Every leg plans the SAME
-    # selection (same base/head/event, same plan digest) and then
-    # executes only its own disjoint stride of it
-    # (run_test_plan.py --shard-index/--shard-total), so the suite
-    # splits across hosts with NO overlap and NO duplicate work. The
-    # union of all shards is the full planned selection. RULE: the
-    # shard count equals the number of online nexus-2core runners —
-    # bump this list by one when a runner joins the pool (Germany +
-    # Netherlands = 2 today; Swiss is disk-blocked, see the runbook).
-    # With a single runner online the legs queue sequentially on it
-    # and the result is still correct, just not faster.
+    # per shard. Every leg plans the SAME selection (same base/head/event,
+    # same plan digest) and then executes only its own disjoint share of
+    # it (run_test_plan.py --shard-index/--shard-total), partitioned by
+    # DURATION-BALANCED LPT over scripts/ci/test-durations.json
+    # (scripts/ci/shard_plan.py), so the legs finish at roughly the same
+    # time instead of one leg inheriting most of the slow files. The
+    # union of all shards is the full planned selection, proved by the
+    # completeness gate (verify_shards.py step below + tests/ci).
+    # Shard count is chosen for BALANCE, not for the runner count: 3
+    # shards over the 2 online nexus-2core runners (Germany + Netherlands;
+    # Swiss is disk-blocked, see the runbook) — the third leg queues on
+    # whichever runner frees first, and the result is still correct,
+    # just not faster, when only one runner is online. Bump the shard
+    # count only on measured imbalance, not when a runner joins.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     # Speed cap (2026-11-09, hard user requirement): no PR-feedback job
     # runs longer than 10 minutes; target 3-5 min. This cap lands WITH the
     # tier-1 speedup, never alone: on the 2-core tier-2 box the expanded
@@ -823,6 +826,29 @@ jobs:
             --plan "$CI_RESULTS_DIR/test-plan/plan.json" || true
           exit $rc
 
+      # -------- Shard completeness gate (mathematical, fail-closed) --------
+      # Recomputes the deterministic duration-balanced partition from
+      # this leg's own plan.json and checks the leg's execution-manifest
+      # against it: the full partition covers the selection exactly,
+      # shards are pairwise disjoint, and this leg ran EXACTLY its
+      # assigned shard. A partition bug that silently drops a file fails
+      # here instead of passing quietly. if: always() — it must run even
+      # when pytest failed, and it carries NO shard-conditional guard:
+      # a skipped gate is a silent pass. Recorded as the shard_partition
+      # check, verdict by the quality-tests final gate below.
+      - name: Verify shard partition (completeness gate)
+        if: always()
+        run: |
+          set +e
+          python scripts/ci/verify_shards.py \
+            --plan "$CI_RESULTS_DIR/test-plan/plan.json" \
+            --manifest "$CI_RESULTS_DIR/test-plan/execution-manifest.json" \
+            --shard-index ${{ matrix.shard }} \
+            --shard-total ${{ strategy.job-total }}
+          rc=$?
+          python scripts/ci/make_ci_results.py check "$CI_RESULTS_DIR" shard_partition "$rc" "shard ${{ matrix.shard }} ran exactly its assigned files; union == selection, shards disjoint (see verify_shards.py)" || true
+          exit $rc
+
       # -------- Wall-clock performance budget (uninstrumented, single-process)
       # Two tests assert WALL-CLOCK budgets and are deselected from the
       # coverage-instrumented planner run above; they run HERE instead:
@@ -1045,6 +1071,7 @@ jobs:
               "Runtime gate": load("runtime_gate.json").get("status", "skipped"),
               "Layered Smoke": load("layered_smoke.json").get("status", "skipped"),
               "Perf budget": load("perf_budget.json").get("status", "skipped"),
+              "Shard partition": load("shard_partition.json").get("status", "skipped"),
           }
           meta = load("metadata.json")
           extra = load("pytest-extra.json")
@@ -1105,7 +1132,7 @@ jobs:
                       return json.load(fh)
               except Exception:
                   return {}
-          checks = ["pytest", "smoke", "coverage", "critical_coverage", "runtime_gate", "layered_smoke", "perf_budget"]
+          checks = ["pytest", "smoke", "coverage", "critical_coverage", "runtime_gate", "layered_smoke", "perf_budget", "shard_partition"]
           details = []
           status = "passed"
           for c in checks:
@@ -1132,7 +1159,7 @@ jobs:
       # -------- Final gate: fail-closed over THIS lane's checks -------
       - name: Fail job if any check failed (fail-closed)
         if: always()
-        run: python scripts/ci/ci_final_gate.py --checks pytest,smoke,coverage,critical_coverage,runtime_gate,layered_smoke,perf_budget
+        run: python scripts/ci/ci_final_gate.py --checks pytest,smoke,coverage,critical_coverage,runtime_gate,layered_smoke,perf_budget,shard_partition
 
   quality:
     name: Code Quality & Tests

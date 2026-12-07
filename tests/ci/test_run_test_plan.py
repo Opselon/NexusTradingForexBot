@@ -513,29 +513,58 @@ def test_run_test_plan_end_to_end_metadata(tmp_path, engine_binary, capsys, monk
 # ----------------------------------------------------------------------
 # Sharding (horizontal scaling, 2026-12-07): the quality-tests matrix
 # runs one leg per nexus-2core runner; every leg plans the SAME
-# selection and executes only its own disjoint stride of it.
+# selection and executes only its own disjoint share of it.
+# Duration-balanced LPT (scripts/ci/shard_plan.py) replaced the original
+# stride split: stride is now ONLY the fallback when the durations file
+# is missing (logged loudly), never the default.
 # ----------------------------------------------------------------------
-def test_shard_slice_partitions_disjointly_and_covers_all() -> None:
-    """Stride partition: union of shards == input, shards never overlap."""
+def test_duration_balanced_partition_covers_all_and_is_disjoint() -> None:
+    """LPT partition: union of shards == input, shards never overlap."""
+    import shard_plan
+
     items = [f"tests/unit/test_{c}.py" for c in "abcdefg"]
-    shards = [rtp.shard_slice(items, i, 3) for i in (1, 2, 3)]
+    durations = {f: float(i + 1) for i, f in enumerate(items)}
+    shards = shard_plan.duration_balanced_shards(items, durations, 3)
     assert sorted(f for s in shards for f in s) == sorted(items)
     assert len({f for s in shards for f in s}) == len(items)
-    # Stride spreads neighbours across shards (no directory clustering).
+    assert shard_plan.verify_partition(shards, items) == []
+    # LPT puts the heaviest files on different shards: g(7) -> shard 1,
+    # f(6) -> shard 2, e(5) -> shard 3, then d(4) -> shard 3 (lightest),
+    # c(3) -> shard 2, b(2) -> shard 1, a(1) -> shard 1.
+    assert shards[0] == ["tests/unit/test_a.py", "tests/unit/test_b.py", "tests/unit/test_g.py"]
+    assert shards[1] == ["tests/unit/test_c.py", "tests/unit/test_f.py"]
+    assert shards[2] == ["tests/unit/test_d.py", "tests/unit/test_e.py"]
+    assert shard_plan.duration_balanced_shards(items, durations, 1) == [sorted(items)]
+    # Deterministic: same input, same partition, every time.
+    assert shard_plan.duration_balanced_shards(items, durations, 3) == shards
+
+
+def test_partition_rejects_bad_args() -> None:
+    """Bad shard args fail fast instead of running the wrong slice."""
+    import shard_plan
+
+    with pytest.raises(ValueError):
+        shard_plan.partition_shards(["a"], 1, 0, {})
+    with pytest.raises(ValueError):
+        shard_plan.partition_shards(["a"], 0, 2, {})
+    with pytest.raises(ValueError):
+        shard_plan.partition_shards(["a"], 3, 2, {})
+    with pytest.raises(ValueError):
+        shard_plan.shard_slice(["a"], 1, 0)
+
+
+def test_stride_fallback_still_partitions_disjointly() -> None:
+    """The stride fallback (durations file missing) keeps the completeness
+    invariant — only the balance is lost, never coverage."""
+    import shard_plan
+
+    items = [f"tests/unit/test_{c}.py" for c in "abcdefg"]
+    shards = [shard_plan.shard_slice(items, i, 3) for i in (1, 2, 3)]
+    assert sorted(f for s in shards for f in s) == sorted(items)
+    assert shard_plan.verify_partition(shards, items) == []
     assert shards[0] == ["tests/unit/test_a.py", "tests/unit/test_d.py", "tests/unit/test_g.py"]
     assert shards[1] == ["tests/unit/test_b.py", "tests/unit/test_e.py"]
     assert shards[2] == ["tests/unit/test_c.py", "tests/unit/test_f.py"]
-    assert rtp.shard_slice(items, 1, 1) == sorted(items)
-
-
-def test_shard_slice_rejects_bad_args() -> None:
-    """Bad shard args fail fast instead of running the wrong slice."""
-    with pytest.raises(ValueError):
-        rtp.shard_slice(["a"], 1, 0)
-    with pytest.raises(ValueError):
-        rtp.shard_slice(["a"], 0, 2)
-    with pytest.raises(ValueError):
-        rtp.shard_slice(["a"], 3, 2)
 
 
 def _sharded_repo(tmp_path: Path) -> tuple[Path, str, str]:
@@ -597,11 +626,13 @@ def _run_main(repo: Path, base: str, head: str, engine_binary: str, out_dir: Pat
 
 
 def test_run_test_plan_shards_are_disjoint_and_cover_selection(
-    tmp_path, engine_binary, monkeypatch
+    tmp_path, engine_binary, monkeypatch, capsys
 ) -> None:
     """Two legs over a three-file selection: shard 1 runs two files,
     shard 2 runs one, the union is the full selection, and both legs
-    see the same plan."""
+    see the same plan. The scratch repo has NO durations file, so both
+    legs take the loud stride fallback — the completeness invariant
+    holds either way."""
     repo, base, head = _sharded_repo(tmp_path)
     manifests = []
     for shard in (1, 2):
@@ -610,6 +641,8 @@ def test_run_test_plan_shards_are_disjoint_and_cover_selection(
         manifests.append(
             json.loads((out_dir / "execution-manifest.json").read_text(encoding="utf-8"))
         )
+    out = capsys.readouterr().out
+    assert "C17 SHARD FALLBACK" in out
     assert manifests[0]["plan_digest"] == manifests[1]["plan_digest"]
     # The engine selects 3 files: both test files AND the conftest that
     # imports the changed leaf (conftest counts as a selected file).
@@ -617,6 +650,8 @@ def test_run_test_plan_shards_are_disjoint_and_cover_selection(
     assert manifests[1]["total_selected_count"] == 3
     assert manifests[0]["selected_count"] == 2
     assert manifests[1]["selected_count"] == 1
+    assert manifests[0]["shard_mode"] == "stride-fallback"
+    assert manifests[1]["shard_mode"] == "stride-fallback"
     union = sorted(manifests[0]["selected_tests"] + manifests[1]["selected_tests"])
     assert union == [
         "tests/unit/conftest.py",
@@ -631,8 +666,9 @@ def test_run_test_plan_empty_shard_passes_without_running_pytest(
     """One-file selection, shard 2 of 2: no re-plan, no bare pytest
     (which would collect the whole suite) — a passing zero-test shard."""
     repo, base, head = _sharded_repo(tmp_path)
-    # Three selected files over four shards: stride gives shards 1-3
-    # one file each and shard 4 nothing — shard 4 is the empty case.
+    # Three selected files over four shards: the stride fallback (no
+    # durations file in the scratch repo) gives shards 1-3 one file
+    # each and shard 4 nothing — shard 4 is the empty case.
     out_dir = repo / "ci-results-shard-4" / "test-plan"
     assert _run_main(repo, base, head, engine_binary, out_dir, 4, 4, monkeypatch) == 0
     out = capsys.readouterr().out
@@ -646,3 +682,34 @@ def test_run_test_plan_empty_shard_passes_without_running_pytest(
     # The engine plan itself is unpartitioned — evidence of the full set.
     plan = json.loads((out_dir / "plan.json").read_text(encoding="utf-8"))
     assert len(plan["selected_tests"]) == 3
+
+
+def test_run_test_plan_duration_balanced_shard_runs_its_lpt_share(
+    tmp_path, engine_binary, monkeypatch
+) -> None:
+    """With a durations file present, the leg runs exactly the LPT share:
+    direct (100s) -> shard 1, via_fixture (60s) -> shard 2,
+    conftest (1s) -> shard 3. The manifest records the mode, so the
+    verify_shards.py gate can check the leg against the same plan."""
+    repo, base, head = _sharded_repo(tmp_path)
+    durations = {
+        "schema": "nse-test-durations-v1",
+        "files": {
+            "tests/unit/test_direct.py": 100.0,
+            "tests/unit/test_via_fixture.py": 60.0,
+            "tests/unit/conftest.py": 1.0,
+        },
+    }
+    (repo / "scripts" / "ci" / "test-durations.json").write_text(
+        json.dumps(durations), encoding="utf-8"
+    )
+    out_dir = repo / "ci-results-shard-1" / "test-plan"
+    assert _run_main(repo, base, head, engine_binary, out_dir, 1, 3, monkeypatch) == 0
+    manifest = json.loads((out_dir / "execution-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["shard_mode"] == "duration-balanced"
+    assert manifest["shard_durations_used"] is True
+    assert manifest["selected_tests"] == ["tests/unit/test_direct.py"]
+    assert manifest["selected_count"] == 1
+    assert manifest["total_selected_count"] == 3
+    assert manifest["shard_seconds"] == 100.0
+    assert manifest["shard_total_seconds"] == 161.0
