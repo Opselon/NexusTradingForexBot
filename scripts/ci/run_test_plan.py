@@ -51,6 +51,10 @@ import sys
 import time
 import tomllib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import shard_plan
+
 ENGINE_VERSION = "0.2.0"
 
 
@@ -432,8 +436,15 @@ def c_plan(
     return obj
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def build_parser() -> argparse.ArgumentParser:
+    # allow_abbrev=False is load-bearing, not cosmetic: the CI step passes
+    # --pytest-extra "--durations=25 ..." and argparse's default
+    # abbreviation matching treats that value as an abbreviation of the
+    # --durations-file option, refusing to consume it as --pytest-extra's
+    # value ("error: argument --pytest-extra: expected one argument").
+    # That killed all three shard legs in run 47903710066. With
+    # abbreviations off, option-like values parse as values.
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument("--repo-root", default=".")
     ap.add_argument("--base", required=True)
     ap.add_argument("--head", required=True)
@@ -443,17 +454,49 @@ def main() -> int:
     ap.add_argument(
         "--xdist", type=int, default=0, help="pytest-xdist workers (0 = do not pass -n)"
     )
+    ap.add_argument(
+        "--shard-index",
+        type=int,
+        default=1,
+        help="1-based index of this shard (matrix leg); default 1 = whole selection",
+    )
+    ap.add_argument(
+        "--shard-total",
+        type=int,
+        default=1,
+        help="total number of shards; default 1 = no sharding",
+    )
+    ap.add_argument(
+        "--durations-file",
+        default=None,
+        help="per-file durations JSON for duration-balanced sharding "
+        "(default: scripts/ci/test-durations.json under --repo-root; "
+        "a missing/unreadable file falls back to stride with a loud log)",
+    )
     ap.add_argument("--pytest-extra", default="")
     ap.add_argument("--out-dir", default="ci-results/test-plan")
     ap.add_argument("--runner-name", default=os.environ.get("RUNNER_NAME", "unknown"))
     ap.add_argument("--attempt", default="1")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = build_parser().parse_args()
 
     repo_root = os.path.abspath(args.repo_root)
     out_dir = os.path.join(repo_root, args.out_dir)
     os.makedirs(out_dir, exist_ok=True)
     started = time.time()
     full = args.mode == "full"
+
+    # Shard args are validated before any planning: a bad index/total
+    # must fail fast instead of silently running the wrong slice.
+    # (shard_slice validates the range without needing durations.)
+    try:
+        shard_plan.shard_slice([], args.shard_index, args.shard_total)
+    except ValueError as exc:
+        log(f"invalid shard args: {exc}")
+        return 2
 
     # 1. changed files — via C engine change detector
     native_binary = args.native_binary
@@ -596,21 +639,80 @@ def main() -> int:
             f"(fallback: {plan_obj.get('fallback_reason') or 'none'})"
         )
 
-    # 4. execute with REAL pytest
-    pytest_argv = [sys.executable, "-m", "pytest", *selected_ids]
-    if args.xdist > 0:
-        pytest_argv += ["-n", str(args.xdist), "--dist", "loadgroup"]
-    if args.pytest_extra:
-        pytest_argv += args.pytest_extra.split()
-    log(f"pytest: {len(selected_ids)} test files | argv: {' '.join(pytest_argv)}")
-    log("PYTEST SELECTED (first 15): " + ", ".join(selected_ids[:15]))
-    if len(selected_ids) > 15:
-        log(f"PYTEST SELECTED: ... and {len(selected_ids) - 15} more")
+    # 3b. shard partition (horizontal scaling): every matrix leg plans
+    # the same selection, then executes only its own disjoint share of
+    # it. Duration-balanced LPT (scripts/ci/shard_plan.py) over the
+    # checked-in durations file: each leg gets ~equal summed duration
+    # instead of the old stride split, where sort order could pile the
+    # slow files onto one leg. This is a mechanical execution partition
+    # only: the C engine remains the sole planner — Python never selects
+    # tests, it only splits what the engine found. The union of all
+    # shards is the full selection; an empty shard must NOT re-plan or
+    # run bare pytest (bare pytest would collect the whole suite and
+    # duplicate the other shards' work) — it records a passing
+    # zero-test shard instead. The partition is re-verified here
+    # (union/disjoint) and again after the run by verify_shards.py, so
+    # a silent omission fails the leg instead of passing quietly.
+    total_selected = len(selected_ids)
+    durations_path = args.durations_file or shard_plan.default_durations_path(repo_root)
+    durations: dict[str, float] | None = None
+    try:
+        durations = shard_plan.load_durations(durations_path)
+    except (OSError, ValueError) as exc:
+        log(
+            "C17 SHARD FALLBACK: durations file "
+            f"{durations_path} unusable ({exc}) — using STRIDE partition; "
+            "shard balance is NOT duration-balanced, investigate before "
+            "trusting leg timings"
+        )
+    shard_ids, all_shards, used_fallback = shard_plan.partition_shards(
+        selected_ids, args.shard_index, args.shard_total, durations
+    )
+    partition_problems = shard_plan.verify_partition(all_shards, selected_ids)
+    if partition_problems:
+        log("C17 SHARD PARTITION INVALID — failing closed:")
+        for problem in partition_problems:
+            log(f"  - {problem}")
+        return 90
+    shard_mode = "stride-fallback" if used_fallback else "duration-balanced"
+    shard_totals = (
+        shard_plan.shard_totals(all_shards, durations)
+        if durations is not None
+        else [len(s) for s in all_shards]
+    )
+    shard_ideal = sum(shard_totals) / args.shard_total if shard_totals else 0.0
+    shard_imbalance = (
+        (max(shard_totals) - shard_ideal) / shard_ideal * 100.0 if shard_ideal > 0 else 0.0
+    )
+    if args.shard_total > 1:
+        log(
+            f"C17 SHARD: {args.shard_index}/{args.shard_total} ({shard_mode}) — "
+            f"{len(shard_ids)} of {total_selected} selected files, "
+            f"{shard_totals[args.shard_index - 1]:.1f}s of {sum(shard_totals):.1f}s "
+            f"total weight (ideal {shard_ideal:.1f}s, max imbalance {shard_imbalance:.1f}%)"
+        )
+    selected_ids = shard_ids
 
-    t0 = time.time()
-    proc = subprocess.run(pytest_argv, cwd=repo_root, check=False)
-    pytest_rc, pytest_seconds = proc.returncode, time.time() - t0
-    log(f"pytest exit: {pytest_rc} after {pytest_seconds:.1f}s")
+    # 4. execute with REAL pytest
+    if not selected_ids:
+        log("C17 SHARD EMPTY: this shard owns 0 files — recording zero-test pass, no pytest run")
+        pytest_argv: list[str] = []
+        pytest_rc, pytest_seconds = 0, 0.0
+    else:
+        pytest_argv = [sys.executable, "-m", "pytest", *selected_ids]
+        if args.xdist > 0:
+            pytest_argv += ["-n", str(args.xdist), "--dist", "loadgroup"]
+        if args.pytest_extra:
+            pytest_argv += args.pytest_extra.split()
+        log(f"pytest: {len(selected_ids)} test files | argv: {' '.join(pytest_argv)}")
+        log("PYTEST SELECTED (first 15): " + ", ".join(selected_ids[:15]))
+        if len(selected_ids) > 15:
+            log(f"PYTEST SELECTED: ... and {len(selected_ids) - 15} more")
+
+        t0 = time.time()
+        proc = subprocess.run(pytest_argv, cwd=repo_root, check=False)
+        pytest_rc, pytest_seconds = proc.returncode, time.time() - t0
+        log(f"pytest exit: {pytest_rc} after {pytest_seconds:.1f}s")
 
     # 5. evidence
     manifest = {
@@ -633,6 +735,15 @@ def main() -> int:
         },
         "selected_tests": selected_ids,
         "selected_count": len(selected_ids),
+        "total_selected_count": total_selected,
+        "shard_index": args.shard_index,
+        "shard_total": args.shard_total,
+        "shard_mode": shard_mode,
+        "shard_durations_file": durations_path,
+        "shard_durations_used": durations is not None,
+        "shard_seconds": shard_totals[args.shard_index - 1],
+        "shard_total_seconds": round(sum(shard_totals), 3),
+        "shard_imbalance_pct": round(shard_imbalance, 2),
         "total_test_files": total_tests,
         "changed_file_count": len(changed),
         "pytest_argv": pytest_argv,
@@ -669,7 +780,9 @@ def main() -> int:
                 f"| fallback | {manifest.get('plan_fallback_reason') or 'none — pure change-based selection'} |\n"
             )
             fh.write(
-                f"| selected tests | {len(selected_ids)} of {manifest['total_test_files']} |\n"
+                f"| selected tests | {len(selected_ids)} of {manifest['total_test_files']} "
+                f"(shard {args.shard_index}/{args.shard_total} of "
+                f"{manifest['total_selected_count']} selected) |\n"
             )
             fh.write(f"| changed files | {len(changed)} |\n")
             fh.write(f"| pytest exit | {pytest_rc} |\n")
