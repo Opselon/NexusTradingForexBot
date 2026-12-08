@@ -300,6 +300,33 @@ def _detach_stale_db_log_sink() -> None:
     uninstall_database_log_handler()
 
 
+def _silence_pool_failure_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neutralise the pool-failure event persistence for the gate window.
+
+    The non-SQLite stub repo carries ``_db_url =
+    "postgresql://stub.invalid:5432/nse_audit"``, so the read-plane bootstrap
+    builds a PgReadPlane against an unresolvable host: its pool is lazy, so
+    the checkout fails only at query time, inside
+    ``pool_failure_guard`` — which persists the failure event via
+    ``log_pool_failure`` -> ``_persist_event`` -> ``DatabaseLogStore`` into
+    the AUDIT-domain database. On a shared xdist worker that database
+    resolves (from process-global config an earlier test wrote) to a STALE
+    tmp SQLite audit.db (run 47948045328: 3 opens of
+    audit_db2820/audit.db), failing the zero-open gate with environment
+    noise, not a ledger-read violation. On a real PostgreSQL box the store
+    is PostgreSQL, so no SQLite open would occur there at all.
+
+    The persistence is orthogonal infrastructure to the INV-001 ledger
+    contract, so it is silenced for the gate window (monkeypatch is
+    undone automatically at test end). ``pg_planes`` imports
+    ``log_pool_failure`` function-locally at call time, so patching the
+    ``query_logging`` attribute is honoured.
+    """
+    import nexus_scalp.database.query_logging as _ql
+
+    monkeypatch.setattr(_ql, "log_pool_failure", lambda *args, **kwargs: None)
+
+
 def test_c_non_sqlite_repo_skips_enrichment_without_connecting(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -361,6 +388,7 @@ def test_c_non_sqlite_repo_ledger_reads_are_gated(
     # not-provisioned degradation path on any runner.
     unregister_domain_backend("audit", close=True)
     _detach_stale_db_log_sink()
+    _silence_pool_failure_persistence(monkeypatch)
 
     repo = _NonSqliteRepo()
     ledger = ExperienceLedger(audit_repo=repo)
