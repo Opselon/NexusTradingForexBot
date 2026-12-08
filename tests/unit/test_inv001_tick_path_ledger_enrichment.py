@@ -301,30 +301,30 @@ def _detach_stale_db_log_sink() -> None:
 
 
 def _silence_pool_failure_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Neutralise the pool-failure event persistence for the gate window.
+    """Neutralise the query-logging persistence sink for the gate window.
 
     The non-SQLite stub repo carries ``_db_url =
     "postgresql://stub.invalid:5432/nse_audit"``, so the read-plane bootstrap
     builds a PgReadPlane against an unresolvable host: its pool is lazy, so
-    the checkout fails only at query time, inside
-    ``pool_failure_guard`` — which persists the failure event via
-    ``log_pool_failure`` -> ``_persist_event`` -> ``DatabaseLogStore`` into
-    the AUDIT-domain database. On a shared xdist worker that database
-    resolves (from process-global config an earlier test wrote) to a STALE
-    tmp SQLite audit.db (run 47948045328: 3 opens of
-    audit_db2820/audit.db), failing the zero-open gate with environment
-    noise, not a ledger-read violation. On a real PostgreSQL box the store
-    is PostgreSQL, so no SQLite open would occur there at all.
+    the checkout/query fails at read time — and BOTH failure paths persist
+    the event into the AUDIT-domain database via ``_persist_event``
+    (``log_pool_failure`` from the pool checkout, ``log_query_failure``
+    from ``query_rows``' own except block). On a shared xdist worker that
+    database resolves (from process-global config an earlier test wrote) to
+    a STALE tmp SQLite audit.db (run 47948045328: 3 opens of
+    audit_db2820; run 47951271354: 3 opens of audit_db979), failing the
+    zero-open gate with environment noise, not a ledger-read violation. On
+    a real PostgreSQL box the store is PostgreSQL, so no SQLite open would
+    occur there at all.
 
-    The persistence is orthogonal infrastructure to the INV-001 ledger
-    contract, so it is silenced for the gate window (monkeypatch is
-    undone automatically at test end). ``pg_planes`` imports
-    ``log_pool_failure`` function-locally at call time, so patching the
-    ``query_logging`` attribute is honoured.
+    The persistence sink is orthogonal infrastructure to the INV-001 ledger
+    contract, so it is silenced for the gate window (monkeypatch is undone
+    automatically at test end). ``_persist_event`` is the single funnel
+    both failure paths share, so patching it covers both.
     """
     import nexus_scalp.database.query_logging as _ql
 
-    monkeypatch.setattr(_ql, "log_pool_failure", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_ql, "_persist_event", lambda *args, **kwargs: None)
 
 
 def test_c_non_sqlite_repo_skips_enrichment_without_connecting(
