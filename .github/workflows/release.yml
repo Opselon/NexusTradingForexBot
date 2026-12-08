@@ -207,7 +207,7 @@ jobs:
       # production React Control Center. Node exists ONLY at build time —
       # the shipped EXE serves the static dist, the end user never runs npm.
       - name: Set up Node.js (frontend build toolchain)
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           cache: npm
@@ -224,7 +224,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "frontend production build failed" }
           Pop-Location
       - name: Set up Go (API plane build toolchain)
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ">=1.27"
           cache: true
@@ -757,7 +757,7 @@ jobs:
           echo "> Tests ran in this workflow (gates job). No claims beyond that." >> notes.md
       - name: Publish release
         id: publish
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
         with:
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
