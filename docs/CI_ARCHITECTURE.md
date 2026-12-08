@@ -344,9 +344,12 @@ Also automatic now (same commit):
   than 30 days, /tmp test
   artifacts (`tmp*`, `pytest-*`, pytest session subdirs) older than 24h,
   plus `uv cache prune` for the wheel cache and a disk-space guard
-  (`uv cache clean` if free < 5 GB — the venv stays intact, so the
-  next sync is a delta). Age-gated and
-  failure-proof; it never touches the current venv or anything a live
+  (fail early with exit 2 if free space cannot hold the install —
+  cold venv + <5 GiB, warm venv + <1 GiB — measured after pruning;
+  the cache is NEVER wiped for space: the old `uv cache clean` valve
+  was removed 2026-12-07 after run 47887703462 attempt 1 proved the
+  wipe fires on a cold host and guarantees ENOSPC). Age-gated and
+  failure-proof except the guard; it never touches the current venv or anything a live
   job could own. (The Dubai box held 107 tmp* dirs,
   1687 model.pt files, 3.5G of pytest sessions on 2026-11-09 — and a
   16 GB uv cache that filled the disk on 2026-11-10, because the prune
@@ -568,7 +571,7 @@ do not run on the runner at all; they run in the local gate.
 
 | Lane | Cache | Notes |
 | :--- | :--- | :--- |
-| Self-hosted legs | local uv cache in the runner user's home (`~/.cache/uv`), managed by `uv cache prune` at the start of every lane | No GitHub Actions cache (`enable-cache: false` on self-hosted — uploading a multi-GB cache from a tethered box burns Post time); no `setup-python` pip cache (it would key on the system Python the lane does not use). Per-runner primary index (2026-11-10, measured on Dubai): Dubai (RUNNER_NAME nexus-*) uses PyPI (3.4 MB/s vs TUNA/Aliyun 1.6 MB/s for the same 14 MB wheel); tier-1 keeps TUNA (files.pythonhosted.org unreachable there). Disk guard: `uv cache clean` if free < 5 GB (venv intact, next sync is a delta). |
+| Self-hosted legs | local uv cache in the runner user's home (`~/.cache/uv`), managed by `uv cache prune` at the start of every lane | No GitHub Actions cache (`enable-cache: false` on self-hosted — uploading a multi-GB cache from a tethered box burns Post time); no `setup-python` pip cache (it would key on the system Python the lane does not use). Per-runner primary index (2026-11-10, measured on Dubai): Dubai (RUNNER_NAME nexus-*) uses PyPI (3.4 MB/s vs TUNA/Aliyun 1.6 MB/s for the same 14 MB wheel); tier-1 keeps TUNA (files.pythonhosted.org unreachable there). Disk guard: fail early (exit 2) if free space cannot hold the install — cold venv + <5 GiB, warm venv + <1 GiB, measured after pruning; the uv cache is NEVER wiped for space (the old `uv cache clean` valve was removed 2026-12-07 — run 47887703462 attempt 1 proved it fires on a cold host and guarantees ENOSPC). |
 | GitHub-hosted legs | none | Ephemeral runners; any Actions cache is inert there and would alias the self-hosted machine's key. |
 
 Cleanup/invalidation stays bounded by `requirements.lock`
