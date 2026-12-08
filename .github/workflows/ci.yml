@@ -23,6 +23,10 @@ on:
         description: "Planner base SHA for a targeted dispatch run (default: auto from the event). Set it to run the planner against an explicit base — e.g. a leaf-change timing proof on a scratch branch, where the event carries no base."
         type: string
         default: ""
+      coverage:
+        description: "Measure line coverage on this dispatch run (default: off — the full suite with --cov does not fit the 2.5 GB runner cap: run 47917884990 OOM-killed a pytest worker and tripped timing tests under the tracer; see ci.yml COV_FLAGS comment)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -508,6 +512,25 @@ jobs:
     name: Quality — Tests & Runtime Certification
     needs: runner-select
     runs-on: ${{ fromJSON(needs.runner-select.outputs.runs_on) }}
+    # HORIZONTAL SHARDING (2026-12-07): this job runs as one matrix leg
+    # per shard. Every leg plans the SAME selection (same base/head/event,
+    # same plan digest) and then executes only its own disjoint share of
+    # it (run_test_plan.py --shard-index/--shard-total), partitioned by
+    # DURATION-BALANCED LPT over scripts/ci/test-durations.json
+    # (scripts/ci/shard_plan.py), so the legs finish at roughly the same
+    # time instead of one leg inheriting most of the slow files. The
+    # union of all shards is the full planned selection, proved by the
+    # completeness gate (verify_shards.py step below + tests/ci).
+    # Shard count is chosen for BALANCE, not for the runner count: 3
+    # shards over the 2 online nexus-2core runners (Germany + Netherlands;
+    # Swiss is disk-blocked, see the runbook) — the third leg queues on
+    # whichever runner frees first, and the result is still correct,
+    # just not faster, when only one runner is online. Bump the shard
+    # count only on measured imbalance, not when a runner joins.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     # Speed cap (2026-11-09, hard user requirement): no PR-feedback job
     # runs longer than 10 minutes; target 3-5 min. This cap lands WITH the
     # tier-1 speedup, never alone: on the 2-core tier-2 box the expanded
@@ -715,6 +738,7 @@ jobs:
           NATIVE_BINARY: ${{ steps.native.outputs.binary }}
           PLAN_EVENT_NAME: ${{ github.event_name }}
           PLAN_INPUT_FULL: ${{ inputs.full }}
+          PLAN_INPUT_COVERAGE: ${{ inputs.coverage }}
           PLAN_BASE_SHA: ${{ inputs.base_sha || github.event.pull_request.base.sha || github.event.before }}
           PLAN_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -748,16 +772,21 @@ jobs:
 
           if [ "$PLAN_EVENT_NAME" = "schedule" ] || [ "$PLAN_INPUT_FULL" = "true" ]; then MODE=full; fi
           # TEMPORARY (2026-11-10, user-approved): coverage is MANUAL-ONLY
-          # — it runs only on a manual full dispatch (inputs.full=true).
-          # No coverage on PR/push runs (MODE=targeted) and NOT on the
-          # schedule either: the tracer inflates pytest past the cap on
+          # — it runs only when a dispatch explicitly opts in
+          # (inputs.coverage=true). No coverage on PR/push runs
+          # (MODE=targeted), NOT on the schedule, and NOT on a plain full
+          # dispatch either: the tracer inflates pytest past the cap on
           # the shared tier-1 box (expanded suite ~11m with coverage; the
-          # OS lane without --cov passed on the same box). The coverage
-          # gates below record N/A instead of failing when coverage.xml
-          # is absent. Re-enable when the tier-1 suite fits the cap with
-          # coverage.
+          # OS lane without --cov passed on the same box). PROVEN on the
+          # isolated 2.5 GB runners 2026-12-07 (run 47917884990, full
+          # dispatch WITH coverage): pytest ~2.7x slower, two timing
+          # tests tripped (shadow70 inference timeout, temporal 3.09s vs
+          # 2.0s), and a pytest worker was OOM-killed at 80% of shard 3.
+          # The coverage gates below record N/A instead of failing when
+          # coverage.xml is absent. Re-enable when the tier-1 suite fits
+          # the cap with coverage.
           COV_FLAGS=""
-          if [ "$PLAN_INPUT_FULL" = "true" ]; then COV_FLAGS="--cov=src --cov-report=xml:$CI_RESULTS_DIR/pytest/coverage.xml"; fi
+          if [ "$PLAN_INPUT_COVERAGE" = "true" ]; then COV_FLAGS="--cov=src --cov-report=xml:$CI_RESULTS_DIR/pytest/coverage.xml"; fi
           # No HTML coverage report on this lane: it costs a full
           # render pass over 784 files and nobody reads htmlcov in CI.
           # Coverage (COV_FLAGS) is TEMPORARILY manual-only (2026-11-10):
@@ -799,6 +828,8 @@ jobs:
             --mode "$MODE" \
             --native-binary "${NATIVE_BINARY}" \
             --xdist "$XDIST" \
+            --shard-index ${{ matrix.shard }} \
+            --shard-total ${{ strategy.job-total }} \
             --pytest-extra "--durations=25 $COV_FLAGS --junitxml=$CI_RESULTS_DIR/pytest/junit.xml -q --deselect tests/unit/news/ingest/test_payload_value_gate_benchmark.py::test_gate_cost_is_far_cheaper_than_the_write_it_prevents --deselect tests/integration/test_model_promotion_pipeline_e2e.py::test_promotion_transaction_happy_path_and_benchmark --deselect tests/e2e/test_smoke_chain.py" \
             --out-dir "$CI_RESULTS_DIR/test-plan" \
             --runner-name "${{ runner.name }}" \
@@ -812,6 +843,29 @@ jobs:
           python scripts/ci/ci_plan_report.py \
             --results "$CI_RESULTS_DIR" \
             --plan "$CI_RESULTS_DIR/test-plan/plan.json" || true
+          exit $rc
+
+      # -------- Shard completeness gate (mathematical, fail-closed) --------
+      # Recomputes the deterministic duration-balanced partition from
+      # this leg's own plan.json and checks the leg's execution-manifest
+      # against it: the full partition covers the selection exactly,
+      # shards are pairwise disjoint, and this leg ran EXACTLY its
+      # assigned shard. A partition bug that silently drops a file fails
+      # here instead of passing quietly. if: always() — it must run even
+      # when pytest failed, and it carries NO shard-conditional guard:
+      # a skipped gate is a silent pass. Recorded as the shard_partition
+      # check, verdict by the quality-tests final gate below.
+      - name: Verify shard partition (completeness gate)
+        if: always()
+        run: |
+          set +e
+          python scripts/ci/verify_shards.py \
+            --plan "$CI_RESULTS_DIR/test-plan/plan.json" \
+            --manifest "$CI_RESULTS_DIR/test-plan/execution-manifest.json" \
+            --shard-index ${{ matrix.shard }} \
+            --shard-total ${{ strategy.job-total }}
+          rc=$?
+          python scripts/ci/make_ci_results.py check "$CI_RESULTS_DIR" shard_partition "$rc" "shard ${{ matrix.shard }} ran exactly its assigned files; union == selection, shards disjoint (see verify_shards.py)" || true
           exit $rc
 
       # -------- Wall-clock performance budget (uninstrumented, single-process)
@@ -1036,6 +1090,7 @@ jobs:
               "Runtime gate": load("runtime_gate.json").get("status", "skipped"),
               "Layered Smoke": load("layered_smoke.json").get("status", "skipped"),
               "Perf budget": load("perf_budget.json").get("status", "skipped"),
+              "Shard partition": load("shard_partition.json").get("status", "skipped"),
           }
           meta = load("metadata.json")
           extra = load("pytest-extra.json")
@@ -1077,7 +1132,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-results-quality-${{ github.workflow }}-${{ github.run_number }}-${{ github.sha }}
+          name: ci-results-quality-${{ github.workflow }}-${{ github.run_number }}-${{ github.sha }}-shard-${{ matrix.shard }}
           path: ci-results/
           if-no-files-found: error
           retention-days: ${{ env.CI_ARTIFACT_RETENTION_DAYS }}
@@ -1096,7 +1151,7 @@ jobs:
                       return json.load(fh)
               except Exception:
                   return {}
-          checks = ["pytest", "smoke", "coverage", "critical_coverage", "runtime_gate", "layered_smoke", "perf_budget"]
+          checks = ["pytest", "smoke", "coverage", "critical_coverage", "runtime_gate", "layered_smoke", "perf_budget", "shard_partition"]
           details = []
           status = "passed"
           for c in checks:
@@ -1123,7 +1178,7 @@ jobs:
       # -------- Final gate: fail-closed over THIS lane's checks -------
       - name: Fail job if any check failed (fail-closed)
         if: always()
-        run: python scripts/ci/ci_final_gate.py --checks pytest,smoke,coverage,critical_coverage,runtime_gate,layered_smoke,perf_budget
+        run: python scripts/ci/ci_final_gate.py --checks pytest,smoke,coverage,critical_coverage,runtime_gate,layered_smoke,perf_budget,shard_partition
 
   quality:
     name: Code Quality & Tests
