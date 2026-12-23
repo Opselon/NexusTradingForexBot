@@ -158,7 +158,6 @@ class TestRegistryScaleNoCap:
     def test_overview_reflects_full_registry(self, api):
         # Simulate a fleet larger than the former 500-row ceiling (1165 in prod).
         # Note: the `api` fixture already prepopulates 4 entries, so total = 1169.
-        from tests.unit.test_command_center_api import _make_entry  # local import guard
 
         cls = CandidateLifecycle
         states = [
