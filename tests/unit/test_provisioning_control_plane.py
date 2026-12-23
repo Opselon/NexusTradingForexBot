@@ -388,6 +388,14 @@ def test_inventory_studio_rows_never_claim_to_be_the_live_model(
         loaded_at: str | None = None
         metrics: dict[str, Any] = field(default_factory=lambda: {"final_loss": 0.1})
 
+    # Isolate from the real studio registry: other tests in the shard may
+    # have registered checkpoints in the repo workspace, so an unstubbed
+    # first call is order-dependent.
+    class _EmptyReg:
+        def list_models(self) -> list[Any]:
+            return []
+
+    monkeypatch.setattr("nexus_scalp.model_generation.model_registry.get_model_registry", _EmptyReg)
     monkeypatch.setattr(inv, "_active_artifact_path", lambda: None)
     monkeypatch.setattr("nexus_scalp.release.paths.get_runtime_workspace", lambda: ws, raising=True)
     rows = inv._studio_registry_rows(workspace=ws, active_artifact=None, seen=set())

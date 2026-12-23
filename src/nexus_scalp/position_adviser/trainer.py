@@ -320,7 +320,13 @@ def _sha256_file(path: Path) -> str:
     # normalize (state transition) then check the normalized string against
     # the trusted root (SafeAccessCheck barrier) — and open the exact string
     # that was checked.
-    normalized = os.path.realpath(str(path))
+    raw = str(path)
+    # A Windows drive/UNC path is absolute on the operator platform but
+    # RELATIVE on POSIX, where realpath would silently re-root it inside
+    # the repo and the containment check would pass. Reject it outright.
+    if re.match(r"^[A-Za-z]:[\\/]", raw) or raw.startswith("\\\\"):
+        raise AdviserFeatureError("adviser file read must stay inside the repository root")
+    normalized = os.path.realpath(raw)
     if not normalized.startswith(str(_ADVISER_ROOT.resolve())):
         raise AdviserFeatureError("adviser file read must stay inside the repository root")
     h = hashlib.sha256()
