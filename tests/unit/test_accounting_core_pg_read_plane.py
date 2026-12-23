@@ -244,15 +244,21 @@ class TestAccountingCoreReadsProviderStore:
     def test_period_reports_report_real_data_under_postgresql(self, pg_repo: Any) -> None:
         """The Accounting tab's period cards said has_data=False / 0 trades
         while the ledger had rows. The report must now see them."""
+        from datetime import UTC, datetime
+
         core = AccountingCore(audit_repo=pg_repo)
-        report = core.period_report(PeriodKind.DAY)
+        # Fixture rows are seeded 2026-09-30; pin the period to that day —
+        # defaulting to "now" made this pass only on the seed date.
+        report = core.period_report(PeriodKind.DAY, at=datetime(2026, 9, 30, 12, tzinfo=UTC))
         assert report.has_data is True
         assert report.total_trades >= 1
 
     def test_all_period_reports_covers_every_granularity(self, pg_repo: Any) -> None:
         """The tab renders DAY/WEEK/MONTH/YEAR cards; all four must be live."""
+        from datetime import UTC, datetime
+
         core = AccountingCore(audit_repo=pg_repo)
-        reports = core.all_period_reports()
+        reports = core.all_period_reports(at=datetime(2026, 9, 30, 12, tzinfo=UTC))
         assert set(reports.keys()) == {k.value for k in PeriodKind}
         assert all(r.has_data for r in reports.values())
 

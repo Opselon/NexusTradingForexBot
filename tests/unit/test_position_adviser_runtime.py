@@ -38,7 +38,15 @@ def artifact_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     test writes into the real artifact directory and cleans up after itself
     rather than defeating the containment barrier with a tmp_path.
     """
-    out = Path("artifacts") / "position_adviser" / "pa_runtime_tests"
+    import os
+    import uuid
+
+    # xdist workers share the repo tree: a fixed subdir lets one worker's
+    # teardown delete another worker's checkpoints mid-test.
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    out = (
+        Path("artifacts") / "position_adviser" / f"pa_runtime_tests_{worker}_{uuid.uuid4().hex[:8]}"
+    )
     out.mkdir(parents=True, exist_ok=True)
     marker = out / ".pa_test_marker"
     marker.touch()

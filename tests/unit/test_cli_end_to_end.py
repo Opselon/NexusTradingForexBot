@@ -299,7 +299,13 @@ def test_e2e_05_doctor_fix_repairs_then_reverifies_to_ready(
     data = _parse_json_output(res)
     assert {"checks", "overall", "repair"} <= set(data)
     assert data["overall"] in ("READY", "DEGRADED", "PASS")
-    data_fails = [c for c in data["checks"] if c.get("verdict") == "FAIL"]
+    # DISK is host capacity, not a sandbox-repairable condition: on a small
+    # CI runner (19G Geneva, ~2G free with the warm venv) it legitimately
+    # FAILs and --fix cannot create space. Exclude it like the DATA
+    # first-run condition above.
+    data_fails = [
+        c for c in data["checks"] if c.get("verdict") == "FAIL" and c.get("category") != "DISK"
+    ]
     assert data_fails == [], (
         "doctor --fix must repair every fixable FAIL in the sandbox: "
         f"{[(c.get('category'), c.get('reason')) for c in data_fails]}"

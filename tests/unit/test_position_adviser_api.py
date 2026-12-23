@@ -101,7 +101,13 @@ def client(app: FastAPI) -> TestClient:
 
 @pytest.fixture
 def artifact_dir() -> Path:
-    out = Path("artifacts") / "position_adviser" / "pa_api_tests"
+    import os
+    import uuid
+
+    # xdist workers share the repo tree: a fixed subdir lets one worker's
+    # teardown delete another worker's checkpoints mid-test.
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+    out = Path("artifacts") / "position_adviser" / f"pa_api_tests_{worker}_{uuid.uuid4().hex[:8]}"
     out.mkdir(parents=True, exist_ok=True)
     yield out
     for child in sorted(out.rglob("*"), reverse=True):
