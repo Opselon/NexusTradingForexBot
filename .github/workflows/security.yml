@@ -3,20 +3,15 @@ name: Security
 on:
   pull_request:
     branches: [main, develop]
-    # CI quota diet (2026-11): CodeQL+Trivy only when code/dependency
-    # surfaces actually changed. Docs-only PRs do not pay for security.
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "scripts/**"
-      - "go-api/**"
-      - "frontend/**"
-      - "requirements*.lock"
-      - "pyproject.toml"
-      - "Dockerfile"
-      - "docker/**"
-      - ".github/workflows/security.yml"
-      - ".github/workflows/**"
+    # NO paths filter here (2026-12-23): "CodeQL Analysis" and
+    # "Trivy Vulnerability Scan" are REQUIRED status checks on main.
+    # A paths filter means PRs touching only e.g. uv.lock,
+    # requirements.txt or docs/** never report those checks and can
+    # never merge ("2 of 8 required status checks are expected" —
+    # hit #789/#800/#801/#813/#761). workflow_dispatch runs do not
+    # satisfy branch protection either. Required checks must report
+    # on every PR, so this workflow runs unfiltered on pull_request.
+    # The push trigger below keeps its paths filter (not a gate).
   push:
     branches: [main, ci-tests]
     paths:
