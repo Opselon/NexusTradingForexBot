@@ -219,7 +219,9 @@ class TestSettingsPrecedenceOverLauncherFlag:
         svc.db.set("execution.mode", "PAPER", source="PROBE", actor="integration-probe")
         svc.db.set("risk.risk_per_trade_pct", 0.33, source="PROBE", actor="integration-probe")
 
-        base = AppConfig.load_from_yaml(REPO_ROOT / "configs" / "live.yaml")
+        # configs/live.yaml is operator-local (not in repo; only .example ships).
+        # base.yaml is the tracked bootstrap config with the same shape.
+        base = AppConfig.load_from_yaml(REPO_ROOT / "configs" / "base.yaml")
         store = RuntimeConfigStore(persistent=PersistentConfigStore(svc), bootstrap=base)
         applied = store.get_snapshot().to_app_config()
         assert applied.execution.mode.value == "PAPER", (

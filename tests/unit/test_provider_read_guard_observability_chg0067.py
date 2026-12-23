@@ -86,13 +86,22 @@ def capture_audit_warnings() -> Generator[_CaptureHandler, None, None]:
     handler = _CaptureHandler()
     logger = logging.getLogger("nexus_scalp")
     previous_config = structlog.get_config()
-    _bind_logger()  # rebinds structlog -> stdlib (no logger object needed)
+    bound = _bind_logger()  # rebinds structlog -> stdlib
+    # In a full shard an earlier test may have installed the production
+    # pipeline with cache_logger_on_first_use=True, so reconfiguring
+    # structlog does not reach the already-cached module logger. Point the
+    # repository module at the fresh stdlib-bound logger directly.
+    from nexus_scalp.adapters.database import audit_repository as _audit_repo_mod
+
+    previous_logger = _audit_repo_mod.logger
+    _audit_repo_mod.logger = bound
     logger.addHandler(handler)
     previous = logger.level
     logger.setLevel(logging.WARNING)
     try:
         yield handler
     finally:
+        _audit_repo_mod.logger = previous_logger
         logger.removeHandler(handler)
         logger.setLevel(previous)
         structlog.configure(**previous_config)
@@ -407,8 +416,17 @@ class TestProviderReadRouting:
         plane = _BrokenReadPlane()
         _register_audit_read_plane(monkeypatch, plane)
         repo = _make_non_sqlite_repo()
-        assert repo.get_runtime_risk_state() is None
-        # the route failure is counted, the read degraded, and nothing raised
+        # RT-009: a FAILED route proves nothing about persisted state, so
+        # get_runtime_risk_state raises instead of degrading to None
+        # (None decodes as "no persisted state" at boot). The degradation
+        # counters/warning remain the observability surface.
+        from nexus_scalp.adapters.database.audit_repository import (
+            RuntimeRiskStateReadError,
+        )
+
+        with pytest.raises(RuntimeRiskStateReadError):
+            repo.get_runtime_risk_state()
+        # the route failure is counted and the read degraded observably
         assert repo.provider_read_route_errors == 1
         assert repo.provider_read_degraded_total == 1
         assert repo.provider_reads_routed == 0

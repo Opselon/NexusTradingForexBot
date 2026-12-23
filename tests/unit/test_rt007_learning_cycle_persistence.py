@@ -88,11 +88,10 @@ def test_rt007_magicmock_double_resolves_to_a_file() -> None:
     repo._db_path = "/tmp/nse_rt007_mock_audit.db"
     resolved = _resolve_cycle_store_db_path(repo)
     assert isinstance(resolved, str)
-    # A bare MagicMock cannot name a provider (its _db_url is itself a mock,
-    # not a string), so the resolver must stay honest and fail SAFE to the
-    # hermetic in-memory store rather than guessing a real workspace file for
-    # a provider it cannot identify. The schema must still be usable end to end.
-    _assert_equal(resolved, ":memory:")
+    # _is_sqlite=True with a plain string path is a usable SQLite location:
+    # the resolver returns it as-is (the :memory: fallback is only for
+    # doubles whose _db_path is not a real path at all).
+    _assert_equal(resolved, "/tmp/nse_rt007_mock_audit.db")
     try:
         store = LearningCycleStore(resolved)
         store.recover_interrupted()

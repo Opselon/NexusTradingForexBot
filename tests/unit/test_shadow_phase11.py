@@ -616,7 +616,7 @@ class TestWorkerRestartsNextRun:
         assert engine.active_run_id == ""
         assert worker.last_error == "" or "next-run" not in worker.last_error
 
-    def test_next_run_failure_is_isolated(self, temp_audit_repo, capsys):
+    def test_next_run_failure_is_isolated(self, temp_audit_repo, monkeypatch):
         """A start_run fault logs and never propagates to the worker cycle."""
         store = ShadowStore(audit_repo=temp_audit_repo)
         engine = ShadowEngine(store=store)
@@ -641,15 +641,23 @@ class TestWorkerRestartsNextRun:
             raise RuntimeError("simulated start_run failure")
 
         engine_mod.ShadowEngine.start_run = boom
+        # structlog writes to the stderr object bound at configure time, so
+        # capsys/capfd/caplog all miss it under pytest; capture at the
+        # worker module's logger seam instead.
+        from nexus_scalp.shadow import worker as worker_mod
+
+        errors: list[str] = []
+        monkeypatch.setattr(
+            worker_mod.logger,
+            "error",
+            lambda event, **kw: errors.append(f"{event} {kw.get('error', '')}"),
+        )
         try:
             worker = ShadowWorker(audit_repo=temp_audit_repo, engine=engine, interval_sec=0.0)
             worker.start()
             worker.tick()  # must not raise
             worker.stop()
-            out = capsys.readouterr().out
-            # structlog writes the rendered event to stdout (console
-            # formatter); caplog cannot see it because BoundLogger proxies
-            # through structlog, not the stdlib capture seam.
+            out = "\n".join(errors)
             assert "NEXT_RUN_FAILED" in out, "the fault must be logged, not swallowed"
             assert "simulated start_run failure" in out
         finally:

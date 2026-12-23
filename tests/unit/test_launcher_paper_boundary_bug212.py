@@ -82,6 +82,7 @@ def _write_verified_bundle(directory, num_features: int = 50):
         "model_sha256": digest,
         "feature_schema_id": "scalp_v1" if num_features == 50 else "scalp_v3",
         "input_dim": num_features,
+        "class_count": n_cls,
         "architecture": "ScalpNet",
         "architecture_version": "1.0.0",
         "lineage": "CLEAN_HISTORICAL",

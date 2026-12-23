@@ -85,8 +85,14 @@ class _Harness:
 
         self._patcher = patch.object(adapter_mod, "mt5", _FakeMT5)
         self._patcher.start()
+        # On Linux HAS_NATIVE_MT5 is False (no MetaTrader5 package), which
+        # makes get_tick_history return [] before ever calling the fake —
+        # the harness must flip it too (same pattern as bug305 parity test).
+        self._native_patcher = patch.object(adapter_mod, "HAS_NATIVE_MT5", True)
+        self._native_patcher.start()
 
     def stop(self) -> None:
+        self._native_patcher.stop()
         self._patcher.stop()
 
 
