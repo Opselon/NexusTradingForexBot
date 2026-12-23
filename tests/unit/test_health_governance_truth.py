@@ -71,7 +71,9 @@ class TestDatabaseProviderTruth:
             host = "localhost"
             port = 5432
 
-        def fake_load(domain: str):
+        def fake_load(
+            domain: str, **kwargs
+        ):  # load_database_config gained settings_db_path/env kwargs
             calls.append(domain)
             return FakeConfig()
 
@@ -85,7 +87,7 @@ class TestDatabaseProviderTruth:
 
         entry = eng.check_database()
 
-        assert calls == ["audit"]  # the authoritative settings DB was consulted
+        assert calls and set(calls) == {"audit"}  # settings DB consulted (probe count varies)
         assert "postgresql://localhost:5432/nexusdb" in entry.reason
         assert "audit.db" not in entry.reason
         assert entry.state != NOT_INITIALIZED
@@ -102,7 +104,7 @@ class TestDatabaseProviderTruth:
 
         monkeypatch.setattr(
             "nexus_scalp.database.config.load_database_config",
-            lambda domain: FakeConfig(),
+            lambda domain, **kw: FakeConfig(),
             raising=False,
         )
 
@@ -143,7 +145,7 @@ class TestDatabaseProviderTruth:
 
         monkeypatch.setattr(
             "nexus_scalp.database.config.load_database_config",
-            lambda domain: FakeConfig(),
+            lambda domain, **kw: FakeConfig(),
             raising=False,
         )
 
@@ -178,7 +180,7 @@ class TestDatabaseProviderTruth:
 
         monkeypatch.setattr(
             "nexus_scalp.database.config.load_database_config",
-            lambda domain: FakeConfig(),
+            lambda domain, **kw: FakeConfig(),
             raising=False,
         )
 
@@ -208,7 +210,7 @@ class TestDatabaseProviderTruth:
     def test_sqlite_provider_unchanged_when_no_settings_config(self, monkeypatch, tmp_path):
         """The implicit default (no provider chosen) stays on the SQLite path."""
 
-        def boom(domain: str):
+        def boom(domain: str, **kw):
             raise RuntimeError("settings db unreadable")
 
         monkeypatch.setattr("nexus_scalp.database.config.load_database_config", boom, raising=False)
