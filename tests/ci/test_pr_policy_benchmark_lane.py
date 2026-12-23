@@ -92,24 +92,27 @@ def _code(run: str) -> str:
 def test_ci_quality_tests_deselects_wall_clock_nodes_from_coverage_run() -> None:
     """ci.yml quality-tests: the planner run deselects the budget nodes.
 
-    Coverage is MANUAL-ONLY (2026-11-10): the planner run carries --cov
-    only on a manual full dispatch (inputs.full=true), via COV_FLAGS —
-    not on PR/push runs and not on the schedule. The deselects stay in
-    every mode — on a manual full run the planner run IS instrumented,
-    so the budget nodes must be deselected from it; on PR runs they
-    still run in the dedicated uninstrumented budget step.
+    Coverage is MANUAL-ONLY (2026-11-10, opt-in 2026-12-07): the planner
+    run carries --cov only when a dispatch explicitly opts in
+    (inputs.coverage=true), via COV_FLAGS — not on PR/push runs, not on
+    the schedule, and not on a plain full dispatch (run 47917884990
+    proved the tracer does not fit the 2.5 GB runner cap). The deselects
+    stay in every mode — on a coverage-instrumented run the budget nodes
+    must be deselected from it; on other runs they still run in the
+    dedicated uninstrumented budget step.
     """
     ci = _load("ci.yml")
     steps = _steps(ci["jobs"]["quality-tests"])
     planner = _named(steps, "Planner-driven pytest")
     run = _run(planner)
-    # --cov exists only behind the manual-dispatch gate (COV_FLAGS); the
-    # --pytest-extra itself must not hardcode coverage.
+    # --cov exists only behind the explicit coverage opt-in gate
+    # (COV_FLAGS); the --pytest-extra itself must not hardcode coverage.
     assert 'COV_FLAGS=""' in run, "planner run must default to no coverage (PR runs)"
-    # The dispatch input crosses the YAML->shell boundary as PLAN_INPUT_FULL
-    # (env var), never as an inline ${{ }} template — same gate semantics.
-    assert 'if [ "$PLAN_INPUT_FULL" = "true" ]; then COV_FLAGS="--cov=src' in run, (
-        "planner run must stay coverage-instrumented on manual full dispatch only"
+    # The dispatch input crosses the YAML->shell boundary as
+    # PLAN_INPUT_COVERAGE (env var), never as an inline ${{ }} template
+    # — same gate semantics.
+    assert 'if [ "$PLAN_INPUT_COVERAGE" = "true" ]; then COV_FLAGS="--cov=src' in run, (
+        "planner run must stay coverage-instrumented on explicit coverage opt-in only"
     )
     extra = next(line for line in run.splitlines() if line.strip().startswith("--pytest-extra"))
     assert "$COV_FLAGS" in extra, "planner run must pass coverage via COV_FLAGS"
