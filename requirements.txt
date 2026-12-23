@@ -33,7 +33,7 @@ pytest-xdist==3.9.0
 pytest==9.2.0
 pyyaml==6.0.5
 rich==15.0.0
-ruff==0.17.6
+ruff==0.17.8
 structlog==26.1.0
 torch==2.16.0
 typer==0.29.5
