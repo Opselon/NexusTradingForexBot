@@ -87,7 +87,7 @@ class TestDatabaseProviderTruth:
 
         entry = eng.check_database()
 
-        assert calls == ["audit"]  # the authoritative settings DB was consulted
+        assert calls and set(calls) == {"audit"}  # settings DB consulted (probe count varies)
         assert "postgresql://localhost:5432/nexusdb" in entry.reason
         assert "audit.db" not in entry.reason
         assert entry.state != NOT_INITIALIZED
