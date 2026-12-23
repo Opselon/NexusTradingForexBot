@@ -103,6 +103,8 @@ def test_docker_01_compose_parses() -> None:
     )
     if probe.returncode != 0:
         pytest.skip(f"docker compose plugin not available: {probe.stderr.strip()}")
+    import os
+
     proc = subprocess.run(
         ["docker", "compose", "config"],
         cwd=REPO_ROOT,
@@ -110,6 +112,9 @@ def test_docker_01_compose_parses() -> None:
         text=True,
         timeout=60,
         check=False,
+        # compose requires NSE_PG_PASSWORD for interpolation; `config` only
+        # renders, so a dummy value validates the file without a real secret.
+        env={**os.environ, "NSE_PG_PASSWORD": "test-only-dummy"},
     )
     assert proc.returncode == 0, proc.stderr
 

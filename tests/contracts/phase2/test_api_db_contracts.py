@@ -234,6 +234,11 @@ class TestApiFailurePropagation:
         assert r.json().get("success") is False
 
 
+@pytest.mark.skipif(
+    not _LIVE_AUDIT_DB.exists(),
+    reason="live audit.db only exists on the operator checkout (hardcoded "
+    "Windows path); CI/other machines have no live store to read",
+)
 class TestLiveThreePathConsistency:
     """The live store, read through the DB directly and through the API's own
     driver resolution, must agree on what exists. Read-only."""

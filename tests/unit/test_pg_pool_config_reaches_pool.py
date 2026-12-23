@@ -407,8 +407,10 @@ def _to_milliseconds(value: Any) -> int:
     return int(float(text))
 
 
-def test_build_postgres_url_uses_the_persisted_row(_isolated_settings: Path) -> None:
+def test_build_postgres_url_uses_the_persisted_row(_isolated_settings: Path, monkeypatch) -> None:
     """Sanity: the URL the pool is handed comes from the same resolved config."""
+    # No OS secret store on CI: use the documented env seam for the password.
+    monkeypatch.setenv("NSE_DATABASE__PG_PASSWORD", "test-only-password")
     _persist_pg_config(
         _isolated_settings,
         {

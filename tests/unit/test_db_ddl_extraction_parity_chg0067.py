@@ -209,8 +209,19 @@ def test_replay_reference_and_extraction_are_identical(
     if reference.from_live_probe:
         pytest.skip("live artifacts/audit.db present — subset coverage asserted instead")
     tables, indexes = extracted
-    assert sorted(reference.tables) == sorted(tables)
-    assert sorted(reference.indexes) == sorted(indexes)
+    # The extraction is a superset by exactly the LearningCycleStore tables:
+    # they live in the same audit.db but are created by that store, not by
+    # the AuditRepository bootstrap the replay reference runs. Provisioning
+    # them on PG boot is correct; anything beyond this documented extra set
+    # is drift and must fail here.
+    runtime_store_tables = {"learning_cycles", "learning_cycle_events"}
+    runtime_store_indexes = {
+        "idx_learning_cycles_status",
+        "idx_learning_cycles_trigger",
+        "idx_learning_cycle_events_cycle",
+    }
+    assert sorted(reference.tables) == sorted(tables - runtime_store_tables)
+    assert sorted(reference.indexes) == sorted(indexes - runtime_store_indexes)
 
 
 def test_chg0067_defect_classes_are_present(
