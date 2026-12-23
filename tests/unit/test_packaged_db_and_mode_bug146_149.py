@@ -99,6 +99,11 @@ def test_engine_mode_override_beats_persisted_settings(tmp_path, monkeypatch) ->
 
     cfg = AppConfig()
     cfg.execution.mode = ExecutionMode.PAPER
+    from tests.helpers.synthetic_checkpoint import write_verified_trained_bundle
+
+    cfg.model.model_artifact_path = str(
+        write_verified_trained_bundle(tmp_path / "bundle" / "model.pt", num_features=50)
+    )
     LiveEngine = __import__(
         "nexus_scalp.application.live_engine", fromlist=["LiveEngine"]
     ).LiveEngine
@@ -113,7 +118,7 @@ def test_engine_mode_override_beats_persisted_settings(tmp_path, monkeypatch) ->
         del os.environ["NEXUS_SETTINGS_DB"]
 
 
-def test_set_execution_mode_hot_swaps_adapter_to_paper() -> None:
+def test_set_execution_mode_hot_swaps_adapter_to_paper(tmp_path) -> None:
     """BUG-148: set_execution_mode records the override and swaps a real
     adapter to the simulation boundary in PAPER (order authority unchanged)."""
     from nexus_scalp.adapters.mt5.mt5_adapter import DirectMT5Adapter
@@ -127,6 +132,11 @@ def test_set_execution_mode_hot_swaps_adapter_to_paper() -> None:
 
     cfg = AppConfig()
     cfg.execution.mode = ExecutionMode.LIVE
+    from tests.helpers.synthetic_checkpoint import write_verified_trained_bundle
+
+    cfg.model.model_artifact_path = str(
+        write_verified_trained_bundle(tmp_path / "bundle" / "model.pt", num_features=50)
+    )
     real = DirectMT5Adapter()
     engine = LiveEngine(config=cfg, adapter=real, mode_override=ExecutionMode.LIVE)
     result = engine.set_execution_mode(ExecutionMode.PAPER, source="TEST")

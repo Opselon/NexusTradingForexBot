@@ -114,7 +114,7 @@ def test_docker_01_compose_parses() -> None:
         check=False,
         # compose requires NSE_PG_PASSWORD for interpolation; `config` only
         # renders, so a dummy value validates the file without a real secret.
-        env={**os.environ, "NSE_PG_PASSWORD": "test-only-dummy"},
+        env={**os.environ, "NSE_PG_PASSWORD": "test-only-dummy", "NSE_WEB_AUTH_TOKEN": "test-only-dummy"},
     )
     assert proc.returncode == 0, proc.stderr
 
