@@ -57,6 +57,7 @@ CHECKS = (
     "runtime_deps",
     "layered_smoke",
     "perf_budget",
+    "shard_partition",
 )
 
 

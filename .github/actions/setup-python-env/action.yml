@@ -122,10 +122,38 @@ runs:
         UV_INDEX_STRATEGY: "unsafe-best-match"
       run: |
         set -euo pipefail
+        # Resolve the ACTIVE venv path BEFORE pruning (2026-12-07): the
+        # prune script needs it to (a) never age-prune the venv this job
+        # is about to sync, and (b) pick the disk-guard threshold — a
+        # warm venv needs only delta headroom, a cold venv needs room
+        # for a full install. Path computation only here; venv creation
+        # stays below (self-hosted: create if missing; hosted: fresh
+        # hash-keyed venv every run).
+        if [ "${{ inputs.runner-class }}" = "self-hosted" ]; then
+          REPO_SLUG="$(echo "${GITHUB_REPOSITORY:-local}" | tr '/' '-')"
+          VENV_DIR="$HOME/.cache/nse-venvs/${REPO_SLUG}-.venv-ci-${{ inputs.python-version }}"
+        else
+          VENV_KEY="$(sha256sum requirements.lock | cut -c1-16)-${{ inputs.python-version }}"
+          VENV_DIR="$PWD/.venv-ci-${VENV_KEY}"
+        fi
         # Automatic runner hygiene (2026-11-09): prune stale venvs /
         # caches (>30d) and /tmp test leftovers (>24h). Age-gated and
-        # failure-proof — a prune must never fail a lane.
-        bash scripts/ci/prune_runner_state.bash || true
+        # failure-proof — a prune must never fail a lane — EXCEPT the
+        # disk-space guard: exit 2 means the disk cannot hold the
+        # install (cold venv + <5 GiB free, or warm venv + <1 GiB),
+        # measured AFTER pruning. That failure is deliberate and fatal:
+        # abort the lane HERE with a clear error instead of wiping the
+        # uv cache and dying mid-download with ENOSPC (run 47887703462
+        # attempt 1, 2026-12-07 — the old full-cache-wipe guard wiped
+        # the cache on a cold host and the sync re-downloaded all 93
+        # wheels into 3.6 GB free). Any other non-zero exit stays a
+        # warning: the script is failure-proof by design.
+        prune_rc=0
+        bash scripts/ci/prune_runner_state.bash "${VENV_DIR}" || prune_rc=$?
+        if [ "${prune_rc}" -eq 2 ]; then
+          echo "::error::Not enough free disk space to install the locked environment (see the prune step above for free vs required). Free space on the runner or grow its disk and re-run — the uv wheel cache was deliberately NOT wiped."
+          exit 1
+        fi
         # Per-runner primary index (2026-11-10, measured on Dubai):
         # the default primary is TUNA (tier-1 cannot reach
         # files.pythonhosted.org), but the Dubai runner (RUNNER_NAME
@@ -171,18 +199,16 @@ runs:
         # unchanged there (still hash-keyed; the GitHub uv cache covers
         # it). Automatic pruning of venvs older than 30 days runs at the
         # top of this step (scripts/ci/prune_runner_state.bash).
+        # VENV_DIR was resolved at the top of this step (before the
+        # prune, so the prune knows the active venv); only creation
+        # happens here.
         if [ "${{ inputs.runner-class }}" = "self-hosted" ]; then
-          REPO_SLUG="$(echo "${GITHUB_REPOSITORY:-local}" | tr '/' '-')"
-          VENV_DIR="$HOME/.cache/nse-venvs/${REPO_SLUG}-.venv-ci-${{ inputs.python-version }}"
           mkdir -p "$HOME/.cache/nse-venvs"
           if [ ! -x "${VENV_DIR}/bin/python" ]; then
             uv venv --python "${{ inputs.python-version }}" "${VENV_DIR}"
           fi
         else
-          VENV_KEY="$(sha256sum requirements.lock | cut -c1-16)-${{ inputs.python-version }}"
-          VENV_DIR=".venv-ci-${VENV_KEY}"
           uv venv --python "${{ inputs.python-version }}" "${VENV_DIR}"
-          VENV_DIR="$PWD/${VENV_DIR}"
         fi
         # Retry PLAIN, without a cache refresh (2026-11-10): the old
         # retry re-fetched every index and re-downloaded ALL 94
