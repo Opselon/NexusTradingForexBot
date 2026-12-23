@@ -402,14 +402,19 @@ def test_prune_script_is_age_gated_and_never_fatal() -> None:
     pattern must require the 16-hex lock hash, so the live stable venv
     (`...-.venv-ci-3.11`) never matches.
 
-    The uv wheel cache is managed ONLY with uv's own tools (`uv cache
-    prune` for ordinary growth, `uv cache clean` as the emergency valve
-    when the disk is nearly full — never rm inside the cache, uv forbids
-    it): the cache grew to 16 GB on Dubai and filled the disk (2026-11-10)
-    because the prune never touched it. The clean valve is space-gated
-    (free < 5 GB) and safe: the venv stays intact, so the next sync
-    downloads only packages missing from the venv — a wipe can never
-    force a full re-download while the venv is warm. And the pytest
+    The uv wheel cache is managed ONLY with uv's own tools — `uv cache
+    prune` for ordinary growth, and NEVER `uv cache clean` as a
+    space valve (never rm inside the cache, uv forbids it): the cache
+    grew to 16 GB on Dubai and filled the disk (2026-11-10) because
+    the prune never touched it. The old clean valve (free < 5 GB, on
+    the premise "the venv stays intact, so the next sync downloads
+    only a delta") was REMOVED 2026-12-07: the premise is false on a
+    cold host, and run 47887703462 attempt 1 proved it — the wipe
+    fired with an EMPTY venv, the sync re-downloaded all 93 wheels
+    (~2.5 GB) into 3.6 GB free and died ENOSPC on triton/torch. The
+    guard now FAILS EARLY (exit 2) instead of wiping: cold venv +
+    free < 5 GiB, or warm venv + free < 1 GiB, measured AFTER pruning
+    disposables, on the filesystem holding $HOME. And the pytest
     temp top dir stays fresh, so its SESSION subdirs must be pruned by
     age too (3.6 GB of stale Nov-9 sessions on Dubai).
     """
@@ -423,12 +428,18 @@ def test_prune_script_is_age_gated_and_never_fatal() -> None:
     assert "uv cache prune" in text, (
         "prune must manage the uv wheel cache with `uv cache prune` (16 GB on Dubai, 2026-11-10)"
     )
-    assert "uv cache clean" in text, (
-        "prune must wipe the uv wheel cache when the disk is nearly full "
-        "(16 GB cache filled the 40 GB Dubai disk, 2026-11-10)"
+    assert "uv cache clean" not in text, (
+        "prune must NEVER wipe the uv wheel cache (`uv cache clean`): on a "
+        "cold host the wipe forces a full re-download and guarantees ENOSPC "
+        "(run 47887703462 attempt 1, 2026-12-07) — the guard fails early instead"
     )
-    assert "5242880" in text, "disk guard floor must be 5 GB (5242880 KB)"
+    assert "5242880" in text, "cold-venv disk guard floor must be 5 GB (5242880 KB)"
+    assert "1048576" in text, "warm-venv disk guard floor must be 1 GB (1048576 KB)"
+    assert "exit 2" in text, "disk guard must fail early with exit code 2"
     assert "df -k" in text, "disk guard must check free space with df"
+    assert '"${HOME}"' in text or "'${HOME}'" in text or "${HOME}" in text, (
+        "disk guard must measure the filesystem holding $HOME (the venv + cache), not /"
+    )
     assert ".cache/uv" not in text, (
         "prune must never address the uv cache directory directly "
         "(uv forbids touching the cache) — use `uv cache prune` only"
@@ -436,9 +447,12 @@ def test_prune_script_is_age_gated_and_never_fatal() -> None:
     assert "pytest-of-github-runner" in text, (
         "prune must age-prune the pytest session subdirs (3.6 GB stale on Dubai, 2026-11-10)"
     )
+    assert "ACTIVE_VENV" in text, (
+        "prune must take the active venv (arg / NSE_ACTIVE_VENV) and never age-prune it"
+    )
     # The callers guard with `|| true`; the script itself must also not
     # abort on a single failed deletion (set -uo pipefail, no -e, and
-    # `|| true` on the find).
+    # `|| true` on the find) — the ONLY fatal exit is the disk guard's 2.
     assert "|| true" in text, "prune deletions must be failure-proof"
 
 

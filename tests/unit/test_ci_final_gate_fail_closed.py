@@ -78,6 +78,7 @@ CHECKS = (
     "runtime_deps",
     "layered_smoke",
     "perf_budget",
+    "shard_partition",
 )
 
 
@@ -323,6 +324,7 @@ def test_classify_gate_covers_all_downstream_checks(tmp_path: Path) -> None:
     assert "runtime_gate=blocked" in r.stdout
     assert "runtime_deps=blocked" in r.stdout
     assert "layered_smoke=blocked" in r.stdout
+    assert "shard_partition=blocked" in r.stdout
     # Crucially, zero missing results!
     assert "MISSING RESULTS" not in r.stdout
 
