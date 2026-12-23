@@ -71,7 +71,9 @@ class TestDatabaseProviderTruth:
             host = "localhost"
             port = 5432
 
-        def fake_load(domain: str):
+        def fake_load(
+            domain: str, **kwargs
+        ):  # load_database_config gained settings_db_path/env kwargs
             calls.append(domain)
             return FakeConfig()
 
