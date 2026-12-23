@@ -38,7 +38,9 @@ def artifact_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # xdist workers share the repo tree: a fixed subdir lets one worker's
     # teardown delete another worker's checkpoints mid-test.
     worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
-    out = Path("artifacts") / "position_adviser" / f"pa_runtime_tests_{worker}_{uuid.uuid4().hex[:8]}"
+    out = (
+        Path("artifacts") / "position_adviser" / f"pa_runtime_tests_{worker}_{uuid.uuid4().hex[:8]}"
+    )
     out.mkdir(parents=True, exist_ok=True)
     marker = out / ".pa_test_marker"
     marker.touch()

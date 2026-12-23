@@ -138,6 +138,9 @@ class _RecordingFabric:
 def _clean_domain_registry() -> Generator[None, None, None]:
     """No test may observe another test's registration."""
     saved = dict(fabric_mod._DOMAIN_BACKENDS)
+    # Clear BEFORE the test too: an earlier file in the shard may have
+    # registered a real audit plane and not unregistered it.
+    fabric_mod._DOMAIN_BACKENDS.clear()
     try:
         yield
     finally:
