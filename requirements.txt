@@ -15,7 +15,7 @@ mypy==2.5.0
 networkx==3.6.1 ; python_full_version < '3.12'
 networkx==3.7 ; python_full_version >= '3.12'
 numpy==2.4.6 ; python_full_version < '3.12'
-numpy==2.5.5 ; python_full_version >= '3.12'
+numpy==2.6.0 ; python_full_version >= '3.12'
 pillow==13.0.0
 playwright==1.66.1
 polars==2.2.0
@@ -36,9 +36,9 @@ rich==15.0.0
 ruff==0.17.8
 structlog==26.1.0
 torch==2.16.0
-typer==0.29.5
-types-pyyaml==6.0.12.20261223
+typer==0.33.0
+types-pyyaml==6.0.12.20261230
 types-requests==2.33.0.20261030
-types-setuptools==84.2.0.20261204
+types-setuptools==84.2.0.20261229
 tzdata==2026.6
 uvicorn==0.58.0
